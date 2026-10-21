@@ -100,12 +100,13 @@ console.log("── Renton R-8 (corrected 5,000 min lot), 11,000 sqft ──");
 
 console.log("── Des Moines RS-8400 (adopted 4 units/lot), 10,000 sqft ──");
 {
-  // listingPrice 420k: at 560k every scenario loses money and the 4-plex can
+  // listingPrice 300k (was 420k before itemized impact fees / utility
+  // connections per added unit landed — 2026-10): at higher prices the 4-plex can
   // fall below the top-6 long-shot cutoff — the assertion here is about ZONING
   // (adopted ordinance → permitted), so use a price where scenarios surface.
   const p = makeProperty({
     city: "Des Moines", zip: "98198", zoningCode: "RS-8400",
-    lotSizeSqft: 10000, listingPrice: 420000, annualPropertyTax: 5100,
+    lotSizeSqft: 10000, listingPrice: 300000, annualPropertyTax: 5100,
   });
   const env = computeEnvelope(p);
   assert(env.rule !== null, "registry hit for Des Moines RS-8400");

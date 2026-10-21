@@ -442,10 +442,9 @@ function RiskMatrix({ analysis }: { analysis: AnalysisResult }) {
 
 interface LenderReportProps {
   analysis: AnalysisResult;
-  aiNarrative?: string;
 }
 
-export default function LenderReport({ analysis, aiNarrative }: LenderReportProps) {
+export default function LenderReport({ analysis }: LenderReportProps) {
   const data: ReportData = buildReportData(analysis);
   const { property } = analysis;
   const strategy = STRATEGIES[analysis.strategy];
@@ -542,22 +541,6 @@ export default function LenderReport({ analysis, aiNarrative }: LenderReportProp
           </Card>
         </TwoCol>
 
-        {aiNarrative && (
-          <div
-            style={{
-              marginTop: 12,
-              background: "#f0fdf4",
-              border: `1px solid #86efac`,
-              borderRadius: 6,
-              padding: "10px 14px",
-            }}
-          >
-            <div style={{ fontSize: 10, fontWeight: 700, color: C.brand, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 6 }}>
-              AI Deal Analysis
-            </div>
-            <p style={{ fontSize: 11, color: C.text, margin: 0, lineHeight: 1.6 }}>{aiNarrative}</p>
-          </div>
-        )}
       </Section>
 
       {/* ── 2. Property Overview ─────────────────────────────────────────────── */}

@@ -225,6 +225,28 @@ interface ApiillowPropertyDetail {
   property_type?: string;
   tax_history?: Array<{ year?: number; tax?: number; value?: number }>;
   price_history?: Array<{ date?: string; event?: string; price?: number }>;
+  // HOA dues — field name varies across Zillow-derived payloads; read defensively.
+  monthly_hoa_fee?: number;
+  hoa_fee?: number;
+  hoa_monthly?: number;
+  hoa?: number | { fee?: number; monthly?: number };
+}
+
+/** Monthly HOA dues from whichever field the payload carries (null = unknown). */
+function extractHoaMonthly(d: ApiillowPropertyDetail | null | undefined): number | null {
+  if (!d) return null;
+  const nested = typeof d.hoa === "object" && d.hoa ? (d.hoa.monthly ?? d.hoa.fee) : undefined;
+  const raw = d.monthly_hoa_fee ?? d.hoa_monthly ?? d.hoa_fee ?? (typeof d.hoa === "number" ? d.hoa : undefined) ?? nested;
+  if (typeof raw !== "number" || !isFinite(raw) || raw < 0 || raw > 20000) return null;
+  return Math.round(raw);
+}
+
+/** Most recent actual property-tax bill from tax_history (null = none). */
+function extractLatestTax(d: ApiillowPropertyDetail | null | undefined): { tax: number; year: number | null } | null {
+  const rows = (d?.tax_history ?? []).filter((r) => typeof r.tax === "number" && (r.tax as number) > 200);
+  if (rows.length === 0) return null;
+  rows.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+  return { tax: Math.round(rows[0].tax as number), year: rows[0].year ?? null };
 }
 
 /**
@@ -969,6 +991,8 @@ export async function GET(req: NextRequest) {
       subjectListDate,
       // Full price signals so the UI can show "Listed at $X · Zest $Y · Last sold $Z".
       subjectZestimate: subjectApiillow?.zestimate ?? null,
+      subjectHoaMonthly: extractHoaMonthly(subjectApiillow),
+      subjectAnnualTax: extractLatestTax(subjectApiillow),
       subjectLastSoldPrice: subjectApiillow?.last_sold_price ?? null,
       parcel: {
         pin: kcParcel!.PIN,
@@ -1094,6 +1118,8 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     isKingCounty: false,
     subjectListPrice: nonKcSubjectListPrice,
+    subjectHoaMonthly: extractHoaMonthly(apiillowDetail),
+    subjectAnnualTax: extractLatestTax(apiillowDetail),
     priceSource: nonKcPriceSource,
     parcel: syntheticParcel,
     sales: neighborhood.sales.slice(0, 5).map((c) => ({

@@ -27,7 +27,6 @@ import {
   Pencil,
 } from "lucide-react";
 import Navigation from "@/components/Navigation";
-import DealNarrator from "@/components/DealNarrator";
 import PermitRadar from "@/components/PermitRadar";
 import LenderReport from "@/components/LenderReport";
 import DownloadReportButton from "@/components/DownloadReportButton";
@@ -1144,12 +1143,13 @@ export default function PropertyAnalysis() {
     constructionLtcPct: 0.80,
     constructionRate: 10,
     constructionPoints: 2,
+    incomeTaxRatePct: settings.incomeTaxRatePct ?? 37,
   });
   const [listPriceOverride, setListPriceOverride] = useState<number | undefined>(undefined);
+  const [hoaOverride, setHoaOverride] = useState<number | undefined>(undefined);
   const [strategyOverrides, setStrategyOverrides] = useState<Partial<Record<Strategy, StrategyOverrides>>>({});
-  const [aiNarrative, setAiNarrative] = useState<string>("");
-  // The scenario optimizer's current winner — feeds the AI narrator so the
-  // write-up matches the "Best play" verdict on screen.
+  // The scenario optimizer's current hero (best play or the user's pinned
+  // plan) — Share uses it so the shared text matches the verdict on screen.
   const [optimizerBest, setOptimizerBest] = useState<ScenarioResult | null>(null);
   // Quick-tweak pins from the ScenarioBoard (sell $/sqft, build sqft).
   const [quickPins, setQuickPins] = useState<OptimizerOverrides | null>(null);
@@ -1179,9 +1179,15 @@ export default function PropertyAnalysis() {
 
   const effectiveProperty: PropertyData | null = useMemo(() => {
     if (!property) return null;
-    if (listPriceOverride === undefined || listPriceOverride === property.listingPrice) return property;
-    return { ...property, listingPrice: listPriceOverride };
-  }, [property, listPriceOverride]);
+    const priceChanged = listPriceOverride !== undefined && listPriceOverride !== property.listingPrice;
+    const hoaChanged = hoaOverride !== undefined && hoaOverride !== property.hoaMonthly;
+    if (!priceChanged && !hoaChanged) return property;
+    return {
+      ...property,
+      ...(priceChanged ? { listingPrice: listPriceOverride! } : {}),
+      ...(hoaChanged ? { hoaMonthly: hoaOverride!, hoaKnown: true } : {}),
+    };
+  }, [property, listPriceOverride, hoaOverride]);
 
   // Core 4 strategies
   //
@@ -1344,9 +1350,22 @@ export default function PropertyAnalysis() {
   }
 
   const handleShare = async () => {
-    const best = coreAnalyses.find((a) => a.strategy === recommended);
-    if (!best) return;
-    const text = `LandMath Analysis: ${property.address}\n\nRecommended: ${STRATEGIES[recommended].label}\nProfit: ${formatCurrency(best.profit)}\nROI: ${formatPercent(best.roi)}\nTimeline: ${best.timelineMonths} months\n\n${best.recommendation}`;
+    let text: string;
+    if (optimizerBest) {
+      const f = optimizerBest.financials;
+      text =
+        `LandMath Analysis: ${property.address}\n\n` +
+        `Plan: ${optimizerBest.label}\n` +
+        `Profit: ${formatCurrency(f.profit)}` +
+        (f.afterTaxProfit != null ? ` (${formatCurrency(f.afterTaxProfit)} after tax)` : "") + `\n` +
+        (f.irr != null ? `IRR: ${f.irr}%/yr\n` : "") +
+        `Cash needed: ${formatCurrency(f.totalCashInvested)}\n` +
+        `Timeline: ${f.timelineMonths} months`;
+    } else {
+      const best = coreAnalyses.find((a) => a.strategy === recommended);
+      if (!best) return;
+      text = `LandMath Analysis: ${property.address}\n\nRecommended: ${STRATEGIES[recommended].label}\nProfit: ${formatCurrency(best.profit)}\nROI: ${formatPercent(best.roi)}\nTimeline: ${best.timelineMonths} months\n\n${best.recommendation}`;
+    }
     if (navigator.share) {
       await navigator.share({ title: `LandMath: ${property.address}`, text });
     } else {
@@ -1384,7 +1403,7 @@ export default function PropertyAnalysis() {
           <div className="flex items-center gap-2">
             <DownloadReportButton address={property.address} />
             <button onClick={handleShare} className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50">
-              <Share2 size={14} /> Share
+              <Share2 size={14} /> <span className="hidden sm:inline">Share</span>
             </button>
           </div>
         </div>
@@ -1446,7 +1465,7 @@ export default function PropertyAnalysis() {
             Collapsed by default in the verdict-first layout: the optimizer
             above re-runs live whenever these assumptions change. */}
         <div className="mb-5">
-        <Accordion label="Assumptions — quality, cost & financing">
+        <Accordion label="Assumptions — quality, financing & tax">
         <div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div>
@@ -1640,120 +1659,40 @@ export default function PropertyAnalysis() {
               not peak.
             </p>
           </div>
-        </div>
-        </Accordion>
-        </div>
 
-        {/* ── Strategy Workbench (legacy engine) ───────────────────────────────
-            Collapsed by default: the scenario optimizer above is the single
-            source of truth. Kept for per-strategy manual overrides and the
-            townhome / multi-family wizards. */}
-        <div className="mb-5">
-        <Accordion label="🛠 Strategy workbench (classic view & manual overrides)">
-
-        {/* ── Strategy Rail ──────────────────────────────────────────────────── */}
-        <div className="flex gap-2 overflow-x-auto scrollbar-hide mb-4 pb-1 -mx-4 px-4">
-          {STRATEGY_ORDER.map((s) => (
-            <StrategyPill
-              key={s}
-              strategy={s}
-              analysis={allResults[s] ?? null}
-              isActive={activeStrategy === s}
-              isBest={s === recommended && (allResults[s]?.profit ?? 0) > 0}
-              onClick={() => setActiveStrategy(s)}
+          {/* ── Carrying costs & tax ───────────────────────────────────── */}
+          <div className="mt-3 pt-3 border-t border-gray-200 dark:border-slate-700">
+            <label className="text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1 block">Carrying costs &amp; tax</label>
+            <NumInput
+              label={property.hoaKnown || hoaOverride !== undefined ? "HOA dues" : "HOA dues (not in listing — assumed $0)"}
+              value={effectiveProperty?.hoaMonthly ?? 0}
+              prefix="$"
+              suffix="/mo"
+              onChange={(v) => setHoaOverride(v)}
             />
-          ))}
-        </div>
-
-        {/* ── Active Strategy Detail ─────────────────────────────────────────── */}
-        <div className="mb-5">
-          {activeStrategy === "townhome" && townhomeAnalysis ? (
-            <TownhomeDetail
-              property={effectiveProperty!}
-              inputs={townhomeInputs}
-              onInputChange={(updates) => setTownhomeInputs((prev) => ({ ...prev, ...updates }))}
-              analysis={townhomeAnalysis}
-              isBest={isBest}
+            <NumInput
+              label="Income tax rate on profit"
+              value={financing.incomeTaxRatePct ?? 37}
+              suffix="%"
+              step={1}
+              onChange={(v) => setFinancing({ ...financing, incomeTaxRatePct: Math.min(60, v) })}
             />
-          ) : activeStrategy === "multifamily" && mfAnalysis ? (
-            <MultiFamilyDetail
-              property={effectiveProperty!}
-              inputs={mfInputs}
-              onInputChange={(updates) => setMfInputs((prev) => ({ ...prev, ...updates }))}
-              analysis={mfAnalysis}
-              isBest={isBest}
-              rentCompsLoading={rentCompsLoading}
-              onFetchRentComps={fetchRentComps}
-              rentCompsSource={rentCompsSource}
-            />
-          ) : activeAnalysis && activeStrategy !== "pass" ? (
-            (() => {
-              const sellInfo = getSellInfo(activeStrategy);
-              const sourceLabel: Record<string, string> = {
-                neighborhood_new: "new-construction comps",
-                neighborhood_resale: "existing-home resale comps",
-                neighborhood_all: "all nearby comps",
-                zip_premium: `ZIP ${sellInfo?.zip ?? "?"} baseline`,
-                flat_fallback: "national flat estimate",
-              };
-              const sellSource: "neighborhood" | "wa_fallback" =
-                sellInfo?.source === "flat_fallback" ? "wa_fallback" : "neighborhood";
-              const sellHint = sellInfo
-                ? sellInfo.source === "flat_fallback"
-                  ? sourceLabel.flat_fallback
-                  : sellInfo.source === "zip_premium"
-                  ? `ZIP ${sellInfo.zip ?? "?"} baseline × ${sellInfo.multiplier.toFixed(2)}×`
-                  : `${sellInfo.compCount} ${sourceLabel[sellInfo.source]} @ $${sellInfo.neighborhoodMedianPpsf}/sqft median`
-                : "—";
-              return (
-                <ExistingStrategyDetail
-                  key={`${activeStrategy}-${qualityTier}`}
-                  analysis={activeAnalysis}
-                  isBest={isBest}
-                  override={strategyOverrides[activeStrategy]}
-                  onCommitOverride={(field, v) => updateOverride(activeStrategy, field, v)}
-                  onResetOverride={() =>
-                    setStrategyOverrides((prev) => {
-                      const next = { ...prev };
-                      delete next[activeStrategy];
-                      return next;
-                    })
-                  }
-                  defaultSellPpsf={sellInfo?.value ?? 425}
-                  defaultSellSource={sellSource}
-                  defaultSellHint={sellHint}
-                  redfinUrl={getRedfin()}
-                />
-              );
-            })()
-          ) : null}
-        </div>
-
-        {/* ── Bottom recommendation banner ────────────────────────────────────── */}
-        {recommended !== "pass" ? (
-          <div className="bg-green-600 text-white rounded-2xl p-5 text-center mb-5">
-            <p className="text-xs font-medium opacity-80 mb-1">LandMath Recommendation</p>
-            <p className="text-xl font-bold mb-1">{STRATEGIES[recommended].label}</p>
-            <p className="text-xs opacity-90 max-w-lg mx-auto">
-              {coreAnalyses.find((a) => a.strategy === recommended)?.recommendation}
+            <p className="text-[10px] text-gray-400 leading-snug mt-2">
+              Spec-build profit is usually ordinary income (dealer property). Sale excise tax uses WA&apos;s
+              graduated REET bands for the projected sale date, per sale.
             </p>
           </div>
-        ) : (
-          <div className="bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-5 text-center mb-5">
-            <XCircle size={28} className="mx-auto text-gray-400 mb-2" />
-            <p className="font-bold text-gray-700 dark:text-gray-300">Pass on this property</p>
-            <p className="text-xs text-gray-500 mt-1">The math doesn&apos;t work for any strategy at these numbers.</p>
-          </div>
-        )}
+        </div>
         </Accordion>
         </div>
 
-        {/* ── Context sections — accordions ─────────────────────────────────── */}
+        {/* ── Research — neighborhood, comps, permits ──────────────────────── */}
+        <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mt-6 mb-2 px-1">Research</p>
         <div className="space-y-3">
 
           {/* Neighborhood Context */}
           {property.neighborhood && (
-            <Accordion label="🏘 Neighborhood Context">
+            <Accordion label="Neighborhood">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <div>
                   <p className="text-[10px] uppercase tracking-wider text-gray-400 font-medium mb-2">Home size (recent sales)</p>
@@ -1805,8 +1744,8 @@ export default function PropertyAnalysis() {
           {property.neighborhood && property.neighborhood.sales.length > 0 && (() => {
             const stratLabel = COMP_STRATEGY_LABEL[activeStrategy];
             const accordionLabel = strategyComps.isStrategyFiltered && stratLabel
-              ? `📋 ${stratLabel.charAt(0).toUpperCase() + stratLabel.slice(1)} Comps (${strategyComps.comps.length}${strategyComps.radiusMiles != null ? ` · ${strategyComps.radiusMiles} mi` : ""})`
-              : `📋 Comparable Sales (${strategyComps.comps.length})`;
+              ? `${stratLabel.charAt(0).toUpperCase() + stratLabel.slice(1)} comps (${strategyComps.comps.length}${strategyComps.radiusMiles != null ? ` · ${strategyComps.radiusMiles} mi` : ""})`
+              : `Comparable sales (${strategyComps.comps.length})`;
             return (
             <Accordion label={accordionLabel}>
               <div className="overflow-x-auto -mx-5 px-5">
@@ -1894,33 +1833,110 @@ export default function PropertyAnalysis() {
             );
           })()}
 
-          {/* AI Narrator */}
-          {coreAnalyses.length > 0 && (
-            <Accordion label="🤖 AI Deal Narrator">
-              <DealNarrator
-                analysis={coreAnalyses.find((a) => a.strategy === recommended) ?? coreAnalyses[0]}
-                scenario={optimizerBest}
-                property={effectiveProperty ?? property}
-                onNarrativeReady={(text) => setAiNarrative(text)}
-              />
-            </Accordion>
-          )}
-
           {/* Permit Radar */}
           {property.lat && property.lng && (
-            <Accordion label="🚧 Permit Radar">
+            <Accordion label="Permit activity nearby">
               <PermitRadar lat={property.lat} lng={property.lng} address={property.address} city={property.city} />
             </Accordion>
           )}
 
         </div>
 
+        {/* ── Strategy Workbench (legacy engine) ───────────────────────────────
+            Collapsed at the bottom: the scenario optimizer above is the single
+            source of truth. Kept for per-strategy manual overrides and the
+            townhome / multi-family wizards. */}
+        <div className="mt-3">
+        <Accordion label="Advanced — classic strategy calculator & manual overrides">
+
+        {/* ── Strategy Rail ──────────────────────────────────────────────────── */}
+        <div className="flex gap-2 overflow-x-auto scrollbar-hide mb-4 pb-1 -mx-4 px-4">
+          {STRATEGY_ORDER.map((s) => (
+            <StrategyPill
+              key={s}
+              strategy={s}
+              analysis={allResults[s] ?? null}
+              isActive={activeStrategy === s}
+              isBest={s === recommended && (allResults[s]?.profit ?? 0) > 0}
+              onClick={() => setActiveStrategy(s)}
+            />
+          ))}
+        </div>
+
+        {/* ── Active Strategy Detail ─────────────────────────────────────────── */}
+        <div className="mb-5">
+          {activeStrategy === "townhome" && townhomeAnalysis ? (
+            <TownhomeDetail
+              property={effectiveProperty!}
+              inputs={townhomeInputs}
+              onInputChange={(updates) => setTownhomeInputs((prev) => ({ ...prev, ...updates }))}
+              analysis={townhomeAnalysis}
+              isBest={isBest}
+            />
+          ) : activeStrategy === "multifamily" && mfAnalysis ? (
+            <MultiFamilyDetail
+              property={effectiveProperty!}
+              inputs={mfInputs}
+              onInputChange={(updates) => setMfInputs((prev) => ({ ...prev, ...updates }))}
+              analysis={mfAnalysis}
+              isBest={isBest}
+              rentCompsLoading={rentCompsLoading}
+              onFetchRentComps={fetchRentComps}
+              rentCompsSource={rentCompsSource}
+            />
+          ) : activeAnalysis && activeStrategy !== "pass" ? (
+            (() => {
+              const sellInfo = getSellInfo(activeStrategy);
+              const sourceLabel: Record<string, string> = {
+                neighborhood_new: "new-construction comps",
+                neighborhood_resale: "existing-home resale comps",
+                neighborhood_all: "all nearby comps",
+                zip_premium: `ZIP ${sellInfo?.zip ?? "?"} baseline`,
+                flat_fallback: "national flat estimate",
+              };
+              const sellSource: "neighborhood" | "wa_fallback" =
+                sellInfo?.source === "flat_fallback" ? "wa_fallback" : "neighborhood";
+              const sellHint = sellInfo
+                ? sellInfo.source === "flat_fallback"
+                  ? sourceLabel.flat_fallback
+                  : sellInfo.source === "zip_premium"
+                  ? `ZIP ${sellInfo.zip ?? "?"} baseline × ${sellInfo.multiplier.toFixed(2)}×`
+                  : `${sellInfo.compCount} ${sourceLabel[sellInfo.source]} @ $${sellInfo.neighborhoodMedianPpsf}/sqft median`
+                : "—";
+              return (
+                <ExistingStrategyDetail
+                  key={`${activeStrategy}-${qualityTier}`}
+                  analysis={activeAnalysis}
+                  isBest={isBest}
+                  override={strategyOverrides[activeStrategy]}
+                  onCommitOverride={(field, v) => updateOverride(activeStrategy, field, v)}
+                  onResetOverride={() =>
+                    setStrategyOverrides((prev) => {
+                      const next = { ...prev };
+                      delete next[activeStrategy];
+                      return next;
+                    })
+                  }
+                  defaultSellPpsf={sellInfo?.value ?? 425}
+                  defaultSellSource={sellSource}
+                  defaultSellHint={sellHint}
+                  redfinUrl={getRedfin()}
+                />
+              );
+            })()
+          ) : null}
+        </div>
+
+        </Accordion>
+        </div>
+
+
         {/* Hidden LenderReport for PDF */}
         {coreAnalyses.length > 0 && (() => {
           const bestAnalysis = coreAnalyses.find((a) => a.strategy === recommended) ?? coreAnalyses[0];
           return (
             <div style={{ position: "absolute", left: "-9999px", top: 0, pointerEvents: "none", zIndex: -1 }}>
-              <LenderReport analysis={bestAnalysis} aiNarrative={aiNarrative || undefined} />
+              <LenderReport analysis={bestAnalysis} />
             </div>
           );
         })()}

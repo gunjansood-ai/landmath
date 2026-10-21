@@ -39,24 +39,25 @@ export default function DownloadReportButton({
       ? "Downloaded!"
       : state === "error"
       ? "Failed — try again"
-      : "Download Report";
+      : "Report";
 
   return (
     <button
       onClick={handleDownload}
       disabled={state === "generating"}
-      className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all
+      title="Download lender-ready PDF report"
+      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all
         ${state === "done"
           ? "bg-green-600 text-white"
           : state === "error"
           ? "bg-red-600 text-white"
-          : "bg-green-600 hover:bg-green-700 text-white disabled:opacity-60 disabled:cursor-not-allowed"
+          : "bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 disabled:opacity-60 disabled:cursor-not-allowed"
         } ${className}`}
     >
       {state === "generating" ? (
-        <Loader2 size={15} className="animate-spin" />
+        <Loader2 size={14} className="animate-spin" />
       ) : (
-        <FileDown size={15} />
+        <FileDown size={14} />
       )}
       {label}
     </button>

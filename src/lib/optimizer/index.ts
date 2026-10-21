@@ -39,6 +39,20 @@ import {
 } from "@/lib/calculations";
 import { computeDrawSchedule } from "@/lib/draw-schedule";
 import {
+  softCosts,
+  sellingCosts as computeSellingCosts,
+  projectedSaleDate,
+  permitMonthsFor,
+  buildMonthsFor,
+  monthlyPropertyTaxSeries,
+  equityIrr,
+  equityMultiple,
+  afterTaxProfit,
+  hasGeoHazard,
+  DEFAULT_INCOME_TAX_RATE_PCT,
+  type SoftCostLine,
+} from "@/lib/deal-costs";
+import {
   hazardFeasibilityFloor,
   combineFeasibility,
   hazardConfidencePenalty,
@@ -100,6 +114,18 @@ export interface ScenarioFinancials {
   annualCashFlow?: number;
   cashOnCash?: number;        // % on cash left in deal (capped at 999)
   monthlyGrossRent?: number;
+  /** Annualized equity IRR (%) from monthly draw-schedule cash flows (sell exit). */
+  irr?: number | null;
+  /** (Peak equity + profit) / peak equity. */
+  equityMultiple?: number;
+  /** Profit after federal income tax (sell exit). */
+  afterTaxProfit?: number;
+  incomeTaxRatePct?: number;
+  /** Itemized construction cost lines. */
+  costLines?: SoftCostLine[];
+  /** Effective excise-tax % on the sale(s). */
+  excisePct?: number;
+  sellingBasis?: string;
 }
 
 export interface ScenarioResult {
@@ -159,16 +185,12 @@ const FORM_PRICE_MULT: Record<string, number> = {
   multifamily: 0.80, // condo exit discount
 };
 
-const BUILD_RATE_SQFT_PER_MONTH: Record<string, number> = {
-  sfr: 400, adu: 350, plex: 450, townhome: 500, multifamily: 700,
-};
 
 const UNIT_SQFT = { adu: 1000, plex: 1050, townhome: 1400, mf: 800 };
 
 /** Small-residential cap rates for stabilized value (KC 2026 ballpark). */
 const CAP_RATE = { sfr: 5.8, plex: 5.6, townhome: 5.6, multifamily: 5.4 };
 
-const SELL_COST_PCT = 0.078; // 5% commission + 1.8% WA REET + 1% concessions
 
 // ─── Envelope ────────────────────────────────────────────────────────────────
 
@@ -601,16 +623,33 @@ export function evaluateScenario(
       raw.lots * aduSqftPerLot * aduCost;
   }
 
-  const demo = isFlip || keepHouse || (property.currentSqft ?? 0) === 0 ? 0 : 20000;
-  const platCost = raw.lots > 1 ? 45000 + (raw.lots - 2) * 30000 + (raw.lots - 1) * 25000 : 0; // survey/eng + utility stubs per new lot
+  const tearsDown = !(isFlip || keepHouse || (property.currentSqft ?? 0) === 0);
+  const platFees = raw.lots > 1 ? 20000 + (raw.lots - 2) * 5000 : 0; // short plat application, legal, recording
   const unitLotSubCost = raw.form === "townhome" ? (env.unitLotSubdivision ? 25000 : 18000 + 25000) : 0; // plat or HOA setup
-  const permitFees = isFlip ? 5000 : 20000 + totalUnits * 3000 + (raw.lots > 1 ? 15000 : 0);
-  const architect = isFlip ? 0 : hardCost * (raw.form === "multifamily" ? 0.06 : 0.05);
-  const contingency = hardCost * 0.12;
-  const landscaping = isFlip ? 0 : 15000 + totalUnits * 3000;
   const commonArea = raw.form === "multifamily" ? totalUnits * 8000 : 0;
+  const sc = softCosts({
+    hardCost: hardCost,
+    newSqft: isFlip ? 0 : totalBuildSqft,
+    demoSqft: tearsDown ? property.currentSqft ?? 0 : 0,
+    units: totalUnits,
+    existingUnits: (property.currentSqft ?? 0) > 0 ? 1 : 0,
+    lots: raw.lots,
+    city: property.city,
+    state: property.state,
+    geoHazard: hasGeoHazard(property.hazards ?? null),
+    designPct: raw.form === "multifamily" ? 6 : 5,
+    renovation: isFlip,
+  });
+  const costLines: SoftCostLine[] = [
+    { key: "hard", label: isFlip ? "Renovation (hard cost)" : "Construction (hard cost)", amount: Math.round(hardCost), basis: isFlip ? `${mainSqftPerLot.toLocaleString()} sqft renovation` : `${totalBuildSqft.toLocaleString()} sqft × $${formCost}/sqft${aduSqftPerLot ? ` (ADU sqft at $${aduCost})` : ""}` },
+    ...sc.lines,
+    ...(platFees ? [{ key: "plat", label: "Short plat fees & legal", amount: platFees, basis: `$20k${raw.lots > 2 ? ` + $5k × ${raw.lots - 2} extra lots` : ""}` }] : []),
+    ...(unitLotSubCost ? [{ key: "unitlot", label: env.unitLotSubdivision ? "Unit-lot subdivision" : "Plat + HOA setup", amount: unitLotSubCost, basis: "Fixed estimate" }] : []),
+    ...(commonArea ? [{ key: "common", label: "Common areas", amount: commonArea, basis: `$8k × ${totalUnits} units` }] : []),
+    { key: "contingency", label: "Contingency", amount: sc.contingency, basis: "12% of hard cost" },
+  ];
   const constructionCost = Math.round(
-    hardCost + demo + platCost + unitLotSubCost + permitFees + architect + contingency + landscaping + commonArea,
+    hardCost + sc.softTotal + sc.contingency + platFees + unitLotSubCost + commonArea,
   );
 
   const purchase = property.listingPrice || 0;
@@ -648,15 +687,18 @@ export function evaluateScenario(
   revenue = Math.round(revenue);
 
   // ── Timeline ──────────────────────────────────────────────────────────────
-  const buildRate = BUILD_RATE_SQFT_PER_MONTH[costMultKey] ?? 400;
-  const tierTime = QUALITY_TIERS[tier].timeMultiplier;
-  let permitMonths =
-    isFlip ? 2 :
-    keepHouse ? 4 :
-    raw.form === "multifamily" ? 10 :
-    raw.form === "townhome" || raw.form === "plex" ? 8 :
-    raw.lots > 1 ? 10 : 6;
-  let buildMonths = Math.max(2, Math.ceil((totalBuildSqft / buildRate) * tierTime * (raw.lots > 1 ? 1.15 : 1)));
+  const permitKind =
+    isFlip ? "flip" :
+    keepHouse ? "keep_dadu" :
+    raw.form === "multifamily" ? "multifamily" :
+    raw.form === "townhome" ? "townhome" :
+    raw.form === "plex" ? "plex" :
+    raw.lots > 1 ? "short_plat" : "sfr";
+  let permitMonths = permitMonthsFor(property.city, permitKind);
+  const buildForm = (costMultKey === "sfr" || costMultKey === "adu" || costMultKey === "townhome" || costMultKey === "plex" || costMultKey === "multifamily") ? costMultKey : "sfr";
+  let buildMonths = isFlip
+    ? Math.max(2, Math.ceil((totalBuildSqft / 400) * QUALITY_TIERS[tier].timeMultiplier))
+    : buildMonthsFor(totalBuildSqft, tier, buildForm, raw.lots);
   // Sell-phase length: same days-on-market curve as calculations.ts
   // (getSellMonths — price-aware, so a $2M+ unit carries 4 months), applied to
   // PER-UNIT price, floored by the multi-unit absorption rule (more units take
@@ -701,6 +743,18 @@ export function evaluateScenario(
   const cPoints = financing.constructionPoints ?? 2;
   const constructionLoan = constructionCost * ltc;
 
+  // Carry costs: property tax steps up as the new structure is assessed.
+  const taxSeries = monthlyPropertyTaxSeries({
+    annualTax: property.annualPropertyTax || 0,
+    assessedValue: property.taxAssessedValue || purchase,
+    newConstructionValue: isFlip ? 0 : hardCost,
+    permitMonths,
+    buildMonths,
+    sellMonths,
+  });
+  const otherFixed = (purchase * 0.004) / 12 + (property.hoaMonthly || 0) + 300;
+  const fixedSeries = taxSeries.map((t) => t + otherFixed);
+
   // Same S-curve draw schedule as calculations.ts: interest accrues on the
   // DRAWN balance only (AIA G702 curve), not on the full loan from day one.
   const draw = computeDrawSchedule({
@@ -714,15 +768,12 @@ export function evaluateScenario(
     upfrontEquity: downPayment + closing + acqPoints,
     acquisitionLoanBalance: acqLoan,
     acquisitionMonthlyPayment: acqMonthly,
+    fixedMonthlyCosts: fixedSeries,
   });
 
-  const monthlyFixed =
-    (property.annualPropertyTax || purchase * 0.0092) / 12 +
-    (purchase * 0.004) / 12 +
-    (property.hoaMonthly || 0) +
-    300;
   const holdingCost = Math.round(
-    (acqMonthly + monthlyFixed) * timelineMonths +
+    acqMonthly * timelineMonths +
+    draw.totalFixedCosts +
     draw.totalConstructionInterest +
     draw.originationFees,
   );
@@ -730,7 +781,9 @@ export function evaluateScenario(
   const acquisitionCost = Math.round(purchase + closing + acqPoints);
   // Peak cash = the most ever tied up (sizes the bankroll; shown as "Cash needed").
   const totalCashInvested = Math.round(
-    downPayment + closing + acqPoints + constructionCost * (1 - ltc) + holdingCost,
+    draw.peakCashDeployed > 0
+      ? draw.peakCashDeployed
+      : downPayment + closing + acqPoints + constructionCost * (1 - ltc) + holdingCost,
   );
   // ROI denominator = weighted-average cash deployed over the project life
   // (same convention as calculations.ts — capital ramps in via the draw
@@ -744,16 +797,35 @@ export function evaluateScenario(
   // ── Exit math ─────────────────────────────────────────────────────────────
   let fin: ScenarioFinancials;
   if (raw.exit === "sell") {
-    const sellingCosts = Math.round(revenue * SELL_COST_PCT + 5000);
+    // Separate sales (each pays its own graduated REET) only for fee-simple
+    // townhomes and split lots; plexes / SFR+ADU / MF sell as one deed per lot.
+    const saleCount = raw.form === "townhome" ? totalUnits : raw.lots;
+    const sell = computeSellingCosts({
+      totalRevenue: revenue,
+      units: saleCount,
+      state: property.state,
+      city: property.city,
+      saleDate: projectedSaleDate(timelineMonths),
+      staging: 5000,
+    });
+    const sellingCosts = Math.round(sell.total);
     const totalProjectCost = acquisitionCost + constructionCost + holdingCost + sellingCosts;
     const profit = Math.round(revenue - totalProjectCost);
     const roi = avgCashDeployed > 0 ? (profit / avgCashDeployed) * 100 : 0;
+    const taxRate = financing.incomeTaxRatePct ?? DEFAULT_INCOME_TAX_RATE_PCT;
     fin = {
       revenue, acquisitionCost, constructionCost, holdingCost, sellingCosts,
       totalProjectCost, totalCashInvested, avgCashDeployed,
       profit, roi: round1(roi),
       annualizedRoi: round1(timelineMonths > 0 ? roi * (12 / timelineMonths) : 0),
       timelineMonths,
+      irr: equityIrr(downPayment + closing + acqPoints, draw.monthly.map((m) => m.cashDeployed), profit),
+      equityMultiple: equityMultiple(totalCashInvested, profit),
+      afterTaxProfit: afterTaxProfit(profit, taxRate),
+      incomeTaxRatePct: taxRate,
+      costLines,
+      excisePct: Math.round(sell.excisePct * 100) / 100,
+      sellingBasis: sell.basis,
     };
     const priceTag = ppsfOverridden
       ? `your pinned price $${ppsf}/sqft`
@@ -804,6 +876,7 @@ export function evaluateScenario(
       timelineMonths,
       noi, capRate, stabilizedValue, refiLoan, cashLeftInDeal, annualCashFlow,
       cashOnCash, monthlyGrossRent,
+      costLines,
     };
     why.push(
       `Rents ~$${monthlyGrossRent.toLocaleString()}/mo gross → NOI $${noi.toLocaleString()} → value $${stabilizedValue.toLocaleString()} at ${capRate}% cap. 72% refi returns $${Math.round(cashOut).toLocaleString()} of your cash${cashLeftInDeal <= 500 ? " (nearly all of it — BRRRR complete)" : ""}.`,

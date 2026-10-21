@@ -173,6 +173,21 @@ export default function SettingsPage() {
                 className="w-20 px-3 py-1.5 text-sm bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-lg text-right text-gray-900 dark:text-white"
               />
             </div>
+            <div className="flex items-center justify-between">
+              <div>
+                <span className="text-sm text-gray-700 dark:text-gray-300">Income Tax Rate on Profit (%)</span>
+                <p className="text-[11px] text-gray-400">Used for after-tax profit. Spec-build gains are usually ordinary income.</p>
+              </div>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                max="60"
+                value={settings.incomeTaxRatePct ?? 37}
+                onChange={(e) => updateSettings({ incomeTaxRatePct: Math.max(0, Math.min(60, Number(e.target.value))) })}
+                className="w-20 px-3 py-1.5 text-sm bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-lg text-right text-gray-900 dark:text-white"
+              />
+            </div>
           </div>
         </section>
 

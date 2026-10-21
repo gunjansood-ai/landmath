@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { PropertyData, QualityTier, FinancingConfig } from "@/store/useStore";
 import { formatCurrency, getDefaultSellPricePerSqft } from "@/lib/calculations";
+import type { SoftCostLine } from "@/lib/deal-costs";
 import {
   optimizeProperty,
   type OptimizerOverrides,
@@ -107,6 +108,44 @@ function Row({ label, value, bold, hint }: { label: string; value: string; bold?
   );
 }
 
+/** Construction total that expands into its itemized lines. */
+function ConstructionRow({ total, lines, hint }: { total: number; lines?: SoftCostLine[]; hint: string }) {
+  const [open, setOpen] = useState(false);
+  if (!lines || lines.length === 0) return <Row label="Construction (all-in)" value={formatCurrency(total)} hint={hint} />;
+  return (
+    <div>
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        onClick={(e) => { e.stopPropagation(); setOpen(!open); }}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen(!open); } }}
+        className="w-full flex justify-between items-start py-1 text-left cursor-pointer"
+      >
+        <span className="text-xs flex items-center text-gray-500 dark:text-gray-400">
+          Construction (all-in)
+          {open ? <ChevronUp size={12} className="ml-1" /> : <ChevronDown size={12} className="ml-1" />}
+          <Hint text={hint} />
+        </span>
+        <span className="text-xs text-right font-medium text-gray-700 dark:text-gray-300">{formatCurrency(total)}</span>
+      </div>
+      {open && (
+        <div className="ml-2 pl-3 border-l-2 border-gray-100 dark:border-slate-700 mb-1">
+          {lines.map((l) => (
+            <div key={l.key} className="flex justify-between items-start py-0.5 gap-3">
+              <span className="text-[11px] text-gray-500 dark:text-gray-400 flex items-center">
+                {l.label}
+                <Hint text={l.basis} />
+              </span>
+              <span className="text-[11px] text-gray-600 dark:text-gray-300 tabular-nums">{formatCurrency(l.amount)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ScenarioDetail({ s }: { s: ScenarioResult }) {
   const f = s.financials;
   const avgCash = f.avgCashDeployed ?? f.totalCashInvested;
@@ -121,17 +160,22 @@ function ScenarioDetail({ s }: { s: ScenarioResult }) {
         ? `Existing house at ~2% over today's ask + DADUs at 80% of the sale $/sqft. The house isn't rebuilt, so it doesn't reprice at new-construction $/sqft.`
         : `${s.totalBuildSqft.toLocaleString()} sqft × ~$${blendedPpsf.toLocaleString()}/sqft blended. Main-house sqft sells at full $/sqft (comps or your pin); ADU sqft at 85%, plex 85%, townhome 90%, apartment condo-exit 80%.`,
     acquisition: `Purchase price + ~2.5% closing costs (title, escrow, inspection) + any loan origination points.`,
-    construction: `Hard cost (build sqft × build cost $/sqft) + demo $20k (if tearing down) + permits ($20k + $3k per unit) + architect/engineering 5% of hard cost + contingency 12% + landscaping ($15k + $3k per unit)${s.lots > 1 ? " + short-plat survey/engineering/utility stubs" : ""}${s.form === "townhome" ? " + unit-lot subdivision" : ""}.`,
-    holding: `Every month for ${f.timelineMonths} months: acquisition mortgage payment + property tax + insurance (0.4%/yr) + $300 utilities. Plus construction-loan interest charged only on the DRAWN balance (S-curve draw schedule, default 80% LTC) and loan origination points.`,
-    selling: `7.8% of sale price — 5% agent commission + 1.8% WA excise tax (REET) + 1% seller concessions — plus $5k staging. Here: 7.8% × ${formatCurrency(f.revenue)} + $5,000.`,
-    peakCash: `The most cash tied up at once: down payment + closing costs + your equity share of construction (the ~20% the construction loan doesn't cover) + all holding costs.`,
+    construction: `Hard cost + itemized soft costs (demo, design, engineering, surveys, permits, impact fees on net-new units, utility connections, landscaping, builder's risk) + 12% contingency. Tap the row to see every line.`,
+    holding: `Every month for ${f.timelineMonths} months: acquisition mortgage payment + property tax (steps up as the new house is assessed) + insurance (0.4%/yr) + HOA + $300 utilities. Plus construction-loan interest charged only on the DRAWN balance (S-curve draw schedule) and loan origination points.`,
+    selling: f.sellingBasis
+      ? `${f.sellingBasis}. Excise is graduated, so expensive sales pay a higher effective rate (${f.excisePct ?? "—"}% here).`
+      : `Agent commission + WA excise tax (graduated REET) + concessions + staging.`,
+    peakCash: `The most cash tied up at once, from the month-by-month draw schedule: down payment + closing + your equity share of each construction draw + interest, tax, insurance and HOA paid along the way.`,
     avgCash: `Month-by-month average of cash actually tied up, per the draw schedule — capital ramps in as the build progresses, so the average (${formatCurrency(avgCash)}) sits well below peak (${formatCurrency(f.totalCashInvested)}). This is the ROI denominator.`,
     profit:
       s.exit === "hold"
         ? `Stabilized value − total project cost (acquisition + construction + holding). This is equity created, realized via the refi, not a cash sale.`
         : `${formatCurrency(f.revenue)} sale − ${formatCurrency(f.totalProjectCost)} all-in cost (acquisition + construction + holding + selling).`,
     roi: `${formatCurrency(f.profit)} profit ÷ ${formatCurrency(avgCash)} avg cash deployed. Uses average (not peak) cash, since that's what was actually tied up over the project's life.`,
-    annualized: `ROI × 12 ÷ ${f.timelineMonths} months — what the same return equals per year, for comparing deals with different timelines.`,
+    annualized: `ROI × 12 ÷ ${f.timelineMonths} months — a simple per-year view. IRR is the more accurate yearly figure.`,
+    irr: `Internal rate of return on your equity: every monthly cash call from the draw schedule in, all equity + profit back at sale. The best single number for comparing deals of different lengths.`,
+    multiple: `(Peak cash + profit) ÷ peak cash — how many dollars come back per dollar you put in.`,
+    afterTax: `Profit less federal income tax at ${f.incomeTaxRatePct ?? 37}% (change in Settings). Spec-build profit is usually ordinary income for a dealer, not long-term capital gain; WA's capital-gains tax exempts real estate.`,
     grossRent: `ZIP-level market rents applied to the unit mix (main house, ADUs, or per-unit for plex/MF).`,
     noi: `Gross rent × 12, less 5% vacancy, less ${s.form === "multifamily" ? "35%" : "30%"} operating expenses (tax, insurance, maintenance, management). Cap rate is the market yield for this asset type.`,
     refi: `Cash-out refinance at 72% of stabilized value once leased (BRRRR). Proceeds first pay off the acquisition + construction loans; the rest returns your cash.`,
@@ -142,21 +186,31 @@ function ScenarioDetail({ s }: { s: ScenarioResult }) {
   return (
     <div className="px-4 pb-4 border-t border-gray-100 dark:border-slate-700/60">
       <div className="pt-3 space-y-0.5">
+        <p className="text-[9px] font-bold uppercase tracking-widest text-gray-400 pb-0.5">Money in &amp; out</p>
         <Row label={s.exit === "hold" ? "Stabilized value" : "Sale revenue"} value={formatCurrency(f.revenue)} hint={hints.revenue} />
         <Row label="Acquisition (incl. closing)" value={formatCurrency(f.acquisitionCost)} hint={hints.acquisition} />
-        <Row label="Construction (all-in)" value={formatCurrency(f.constructionCost)} hint={hints.construction} />
+        <ConstructionRow total={f.constructionCost} lines={f.costLines} hint={hints.construction} />
         <Row label="Holding + loan costs" value={formatCurrency(f.holdingCost)} hint={hints.holding} />
         {s.exit === "sell" && <Row label="Selling costs" value={formatCurrency(f.sellingCosts)} hint={hints.selling} />}
+        <p className="text-[9px] font-bold uppercase tracking-widest text-gray-400 pt-2 pb-0.5">Your cash</p>
         <Row label="Cash required (peak)" value={formatCurrency(f.totalCashInvested)} hint={hints.peakCash} />
         <Row label="Avg cash deployed (ROI basis)" value={formatCurrency(avgCash)} hint={hints.avgCash} />
+        <p className="text-[9px] font-bold uppercase tracking-widest text-gray-400 pt-2 pb-0.5">Returns</p>
         <Row
           label={s.exit === "hold" ? "Equity created" : "Net profit"}
           value={formatCurrency(f.profit)}
           bold
           hint={hints.profit}
         />
+        {s.exit === "sell" && f.afterTaxProfit != null && (
+          <Row label="After-tax profit" value={formatCurrency(f.afterTaxProfit)} hint={hints.afterTax} />
+        )}
+        {s.exit === "sell" && f.irr != null && <Row label="IRR (on equity)" value={`${f.irr}%/yr`} hint={hints.irr} />}
+        {s.exit === "sell" && f.equityMultiple != null && f.equityMultiple > 0 && (
+          <Row label="Equity multiple" value={`${f.equityMultiple.toFixed(2)}×`} hint={hints.multiple} />
+        )}
         <Row label="ROI (on avg cash)" value={`${f.roi}%`} hint={hints.roi} />
-        <Row label="Annualized ROI" value={`${f.annualizedRoi}%`} hint={hints.annualized} />
+        <Row label="Annualized ROI (simple)" value={`${f.annualizedRoi}%`} hint={hints.annualized} />
         {s.exit === "hold" && (
           <>
             <Row label="Gross rent" value={`${formatCurrency(f.monthlyGrossRent ?? 0)}/mo`} hint={hints.grossRent} />
@@ -238,7 +292,7 @@ function ScenarioCard({
               {formatCurrency(f.profit)}
             </p>
             <p className="text-[10px] text-gray-400">
-              {s.exit === "hold" ? `equity · ${((f.cashOnCash ?? 0) >= 999) ? "∞" : `${f.cashOnCash ?? 0}%`} CoC` : `${f.roi}% ROI · ${f.annualizedRoi}%/yr`}
+              {s.exit === "hold" ? `equity · ${((f.cashOnCash ?? 0) >= 999) ? "∞" : `${f.cashOnCash ?? 0}%`} CoC` : (f.irr != null ? `${f.irr}% IRR` : `${f.roi}% ROI`)}
             </p>
           </div>
           {open ? <ChevronUp size={16} className="text-gray-300 flex-shrink-0" /> : <ChevronDown size={16} className="text-gray-300 flex-shrink-0" />}
@@ -361,7 +415,7 @@ export default function ScenarioBoard({
   const heroIsUserPick = promoted != null && promoted.id !== best?.id;
 
   // Surface the hero (what the user is actually planning) to the page —
-  // the AI narrator and share flow describe THIS scenario.
+  // the share flow describes THIS scenario.
   useEffect(() => { onBestChange?.(hero); }, [hero, onBestChange]);
   useEffect(() => { onOverridesChange?.(overrides); }, [overrides, onOverridesChange]);
 
@@ -426,8 +480,14 @@ export default function ScenarioBoard({
               </span>
             </p>
             <div className="flex gap-2 mt-3 overflow-x-auto scrollbar-hide">
-              <MetricChip label="ROI" value={`${hero.financials.roi}%`} />
-              <MetricChip label="Annualized" value={`${hero.financials.annualizedRoi}%`} />
+              {hero.exit === "sell" && hero.financials.irr != null ? (
+                <MetricChip label="IRR" value={`${hero.financials.irr}%/yr`} />
+              ) : (
+                <MetricChip label="ROI" value={`${hero.financials.roi}%`} />
+              )}
+              {hero.exit === "sell" && hero.financials.afterTaxProfit != null && (
+                <MetricChip label="After tax" value={formatCurrency(hero.financials.afterTaxProfit)} />
+              )}
               <MetricChip label="Timeline" value={`${hero.financials.timelineMonths} mo`} />
               <MetricChip label="Cash needed" value={formatCurrency(hero.financials.totalCashInvested)} />
               {hero.exit === "hold" && (

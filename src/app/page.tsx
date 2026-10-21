@@ -219,10 +219,14 @@ export default function Home() {
         subjectZestimate: propertyData.subjectZestimate ?? null,
         subjectLastSoldPrice: propertyData.subjectLastSoldPrice ?? null,
         taxAssessedValue: appraisedTotal,
-        annualPropertyTax: estimateTax(appraisedTotal || bestListPrice, geo.county),
+        // Prefer the actual latest tax bill; fall back to levy-rate estimate.
+        annualPropertyTax:
+          propertyData.subjectAnnualTax?.tax ??
+          estimateTax(appraisedTotal || bestListPrice, geo.county),
         stories: assessor?.stories || 1,
         garage: true,
-        hoaMonthly: 0,
+        hoaMonthly: propertyData.subjectHoaMonthly ?? 0,
+        hoaKnown: propertyData.subjectHoaMonthly != null,
         floodZone: false,
         neighborhood: propertyData.neighborhood ?? undefined,
         subjectAssessorUrl: parcel?.assessorUrl ?? null,

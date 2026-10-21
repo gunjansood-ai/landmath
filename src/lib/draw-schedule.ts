@@ -55,6 +55,10 @@ export interface DrawScheduleInput {
   acquisitionLoanBalance: number;
   /** Acquisition mortgage monthly payment (separate from construction loan). */
   acquisitionMonthlyPayment: number;
+  /** Non-loan carrying costs paid from equity each month (tax, insurance,
+   *  HOA, utilities). A number = same every month; an array = per month
+   *  (index 0 = month 1). Included in cashDeployed so ROI/IRR see them. */
+  fixedMonthlyCosts?: number | number[];
 }
 
 export interface DrawScheduleResult {
@@ -79,6 +83,8 @@ export interface DrawScheduleResult {
   weightedAvgCashDeployed: number;
   /** Total construction-loan principal drawn by end of build (= loan size). */
   totalLoanSize: number;
+  /** Sum of fixedMonthlyCosts across the timeline. */
+  totalFixedCosts: number;
 }
 
 /** Hermite cubic S-curve: smooth ease-in/out, 0 at τ=0, 1 at τ=1. */
@@ -108,6 +114,13 @@ export function computeDrawSchedule(input: DrawScheduleInput): DrawScheduleResul
   const monthly: DrawScheduleResult["monthly"] = [];
   let totalInterest = 0;
   let cumulativeDraw = 0;
+  let fixedPaidToDate = 0;
+  const fixedFor = (t: number): number => {
+    const f = input.fixedMonthlyCosts;
+    if (f == null) return 0;
+    if (typeof f === "number") return f;
+    return f[Math.min(f.length - 1, t - 1)] ?? 0;
+  };
 
   for (let t = 1; t <= T; t++) {
     let phase: "permit" | "build" | "sell";
@@ -152,12 +165,14 @@ export function computeDrawSchedule(input: DrawScheduleInput): DrawScheduleResul
     const cashPortionOfDraw = cumulativeDraw * (1 - input.constructionLtcPct);
     const acquisitionPaidToDate = input.acquisitionMonthlyPayment * t;
     const interestPaidToDate = totalInterest;
+    fixedPaidToDate += fixedFor(t);
     const cashDeployed =
       input.upfrontEquity +
       originationFees +
       cashPortionOfDraw +
       interestPaidToDate +
-      acquisitionPaidToDate;
+      acquisitionPaidToDate +
+      fixedPaidToDate;
 
     monthly.push({
       month: t,
@@ -184,6 +199,7 @@ export function computeDrawSchedule(input: DrawScheduleInput): DrawScheduleResul
     peakCashDeployed: Math.round(peakCashDeployed),
     weightedAvgCashDeployed: Math.round(weightedAvgCashDeployed),
     totalLoanSize: Math.round(totalLoanSize),
+    totalFixedCosts: Math.round(fixedPaidToDate),
   };
 }
 

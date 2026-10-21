@@ -80,6 +80,8 @@ export interface PropertyData {
   stories: number;
   garage: boolean;
   hoaMonthly: number;
+  /** True when hoaMonthly came from listing data (false = unknown, assumed 0). */
+  hoaKnown?: boolean;
   floodZone: boolean;
   /** Neighborhood guardrail data (typology + cited comps). Optional for back-compat with persisted state. */
   neighborhood?: NeighborhoodData;
@@ -134,6 +136,9 @@ export interface FinancingConfig {
   constructionRate?: number;
   /** One-time origination cost as % of construction loan (e.g. 2 for 2 points). */
   constructionPoints?: number;
+  /** Marginal federal income-tax rate applied to profit for the after-tax
+   *  view (spec-build profit is ordinary income). Default 37. */
+  incomeTaxRatePct?: number;
 }
 
 export interface AnalysisResult {
@@ -182,6 +187,24 @@ export interface AnalysisResult {
   drawSchedule?: import("@/lib/draw-schedule").DrawScheduleResult;
   /** Peak cash deployed at any single month — sizing for bankroll planning. */
   peakCashDeployed?: number;
+  /** Annualized equity IRR from the monthly draw-schedule cash flows (%). */
+  irr?: number | null;
+  /** (Peak equity + profit) / peak equity. */
+  equityMultiple?: number;
+  /** Profit after federal income tax at incomeTaxRatePct. */
+  afterTaxProfit?: number;
+  incomeTaxRatePct?: number;
+  /** Itemized construction cost lines (hard + soft + contingency). */
+  costBreakdown?: import("@/lib/deal-costs").SoftCostLine[];
+  /** Itemized selling costs. */
+  sellingBreakdown?: {
+    commission: number;
+    excise: number;
+    excisePct: number;
+    concessions: number;
+    staging: number;
+    basis: string;
+  };
 
   // ── Townhome / Multi-family specific (optional — only set for those strategies) ──
   unitCount?: number;
@@ -209,6 +232,8 @@ export interface Settings {
   defaultFinancingType: FinancingType;
   defaultDownPaymentPct: number;
   defaultInterestRate: number;
+  /** Marginal federal tax rate for after-tax profit (%). */
+  incomeTaxRatePct?: number;
   customCostPerSqft: Record<QualityTier, number>;
 }
 
@@ -241,6 +266,7 @@ const defaultSettings: Settings = {
   defaultFinancingType: "traditional",
   defaultDownPaymentPct: 20,
   defaultInterestRate: 6.75,
+  incomeTaxRatePct: 37,
   customCostPerSqft: {
     standard: 220,
     premium: 300,

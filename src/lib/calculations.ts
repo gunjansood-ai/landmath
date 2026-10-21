@@ -30,6 +30,20 @@ import {
 } from "@/lib/zoning/wa-state-laws";
 import { runSensitivity, type SensitivityReport } from "@/lib/sensitivity";
 import { computeDrawSchedule, FINANCING_PRESETS } from "@/lib/draw-schedule";
+import {
+  softCosts,
+  sellingCosts as computeSellingCosts,
+  projectedSaleDate,
+  permitMonthsFor,
+  buildMonthsFor,
+  monthlyPropertyTaxSeries,
+  equityIrr,
+  equityMultiple,
+  afterTaxProfit as computeAfterTaxProfit,
+  hasGeoHazard,
+  DEFAULT_INCOME_TAX_RATE_PCT,
+  type SoftCostLine,
+} from "@/lib/deal-costs";
 
 // Cost per sqft by quality tier (WA state defaults)
 export const DEFAULT_COST_PER_SQFT: Record<QualityTier, number> = {
@@ -824,28 +838,30 @@ function getMaxBuildableSqft(property: PropertyData, strategy: Strategy): number
   }
 }
 
-// Estimate permit timeline by strategy
-function getPermitMonths(strategy: Strategy): number {
+// Estimate permit timeline by strategy — city-aware (deal-costs.ts table).
+function getPermitMonths(strategy: Strategy, city: string): number {
   switch (strategy) {
     case "fresh_build":
-      return 6;
+      return permitMonthsFor(city, "sfr");
     case "split_build":
-      return 10; // Short plat adds time
+      return permitMonthsFor(city, "short_plat");
     case "main_adu":
-      return 5;
+      return permitMonthsFor(city, "sfr");
     case "flip_fix":
-      return 2;
+      return permitMonthsFor(city, "flip");
     default:
       return 0;
   }
 }
 
-// Estimate build time
+// Estimate build time. New construction scales sub-linearly with size
+// (deal-costs.ts buildMonthsFor); renovations keep the linear model.
 function getBuildMonths(strategy: Strategy, tier: QualityTier, sqft: number): number {
-  const baseMonths = Math.ceil(sqft / 400); // ~400 sqft per month base
-  const multiplier = QUALITY_TIERS[tier].timeMultiplier;
-  const strategyMultiplier = strategy === "split_build" ? 1.3 : 1.0;
-  return Math.ceil(baseMonths * multiplier * strategyMultiplier);
+  if (strategy === "flip_fix") {
+    const baseMonths = Math.ceil(sqft / 400);
+    return Math.ceil(baseMonths * QUALITY_TIERS[tier].timeMultiplier);
+  }
+  return buildMonthsFor(sqft, tier, "sfr", strategy === "split_build" ? 2 : 1);
 }
 
 // Estimate days on market → months
@@ -1630,7 +1646,7 @@ export function calculateAnalysis(
   const buildSqft = overrides?.buildSqft ?? safeMaxSqft;
   // Strategy-aware construction cost: flip_fix uses renovation rate, not new-build cost.
   const effectiveCostPerSqft = getEffectiveCostPerSqft(strategy, costPerSqft);
-  const permitMonths = getPermitMonths(strategy);
+  const permitMonths = getPermitMonths(strategy, property.city);
   const buildMonths = getBuildMonths(strategy, tier, buildSqft);
   const expectedSalePrice = overrides?.sellPricePerSqft
     ? buildSqft * overrides.sellPricePerSqft
@@ -1666,32 +1682,52 @@ export function calculateAnalysis(
       : 0;
   const acquisitionCost = purchasePrice + closingCosts + acquisitionOriginationFees;
 
-  // Construction costs
-  const demolitionCost = strategy !== "flip_fix" ? 20000 : 0;
-  const architectFees  = strategy !== "flip_fix" ? buildSqft * effectiveCostPerSqft * 0.05 : 0;
-  const permitFees     = strategy === "split_build" ? 35000 : strategy === "flip_fix" ? 5000 : 20000;
-
-  // flip_fix: itemized renovation formula (flooring+paint, baths, kitchen, landscaping)
-  // All other strategies: flat $/sqft model.
-  let constructionCost: number;
-  let flipRenovationBreakdown: FlipRenovationBreakdown | undefined;
-
-  if (strategy === "flip_fix") {
-    flipRenovationBreakdown = getFlipRenovationBreakdown(buildSqft, property.baths, tier);
-    const contingency = Math.round(flipRenovationBreakdown.baseRenovationCost * 0.12);
-    constructionCost =
-      flipRenovationBreakdown.baseRenovationCost + permitFees + contingency;
-  } else {
-    const contingency = buildSqft * effectiveCostPerSqft * 0.12;
-    const landscaping = 25000;
-    constructionCost =
-      buildSqft * effectiveCostPerSqft +
-      demolitionCost +
-      architectFees +
-      permitFees +
-      contingency +
-      landscaping;
-  }
+  // Construction costs — hard cost + itemized soft/site costs (deal-costs.ts).
+  // One closure so the sensitivity stress test re-prices with the SAME model.
+  const lotsForStrategy = strategy === "split_build" ? 2 : 1;
+  const unitsForStrategy = strategy === "split_build" ? 2 : strategy === "main_adu" ? 2 : 1;
+  const geoHazard = hasGeoHazard(property.hazards ?? null);
+  const priceConstruction = (cps: number): {
+    total: number;
+    hard: number;
+    lines: SoftCostLine[];
+    flip?: FlipRenovationBreakdown;
+  } => {
+    if (strategy === "flip_fix") {
+      const flip = getFlipRenovationBreakdown(buildSqft, property.baths, tier);
+      const sc = softCosts({
+        hardCost: flip.baseRenovationCost, newSqft: 0, demoSqft: 0, units: 1, existingUnits: 1,
+        lots: 1, city: property.city, state: property.state, renovation: true,
+      });
+      const lines: SoftCostLine[] = [
+        ...sc.lines,
+        { key: "contingency", label: "Contingency", amount: sc.contingency, basis: "12% of renovation cost" },
+      ];
+      return { total: flip.baseRenovationCost + sc.softTotal + sc.contingency, hard: flip.baseRenovationCost, lines, flip };
+    }
+    const hard = buildSqft * cps;
+    const sc = softCosts({
+      hardCost: hard,
+      newSqft: buildSqft,
+      demoSqft: property.currentSqft > 0 ? property.currentSqft : 0,
+      units: unitsForStrategy,
+      existingUnits: property.currentSqft > 0 ? 1 : 0,
+      lots: lotsForStrategy,
+      city: property.city,
+      state: property.state,
+      geoHazard,
+    });
+    const lines: SoftCostLine[] = [
+      { key: "hard", label: "Construction (hard cost)", amount: Math.round(hard), basis: `${Math.round(buildSqft).toLocaleString()} sqft × $${Math.round(cps)}/sqft` },
+      ...sc.lines,
+      { key: "contingency", label: "Contingency", amount: sc.contingency, basis: "12% of hard cost" },
+    ];
+    return { total: hard + sc.softTotal + sc.contingency, hard, lines };
+  };
+  const priced = priceConstruction(effectiveCostPerSqft);
+  const constructionCost = priced.total;
+  const flipRenovationBreakdown = priced.flip;
+  const costBreakdown = priced.lines;
 
   // Monthly fixed holding costs — paid every month regardless of construction phase.
   //
@@ -1707,13 +1743,24 @@ export function calculateAnalysis(
         financing.loanTermYears,
         isInterestOnly,
       );
-  const monthlyTax = property.annualPropertyTax / 12;
-  const monthlyInsurance = (purchasePrice * 0.004) / 12; // ~0.4% annually
+  // Property tax steps up as the new house is assessed (deal-costs.ts).
+  const sellPhaseMonths = Math.max(0, timelineMonths - permitMonths - buildMonths);
+  const taxSeries = monthlyPropertyTaxSeries({
+    annualTax: property.annualPropertyTax,
+    assessedValue: property.taxAssessedValue || purchasePrice,
+    newConstructionValue: priced.hard,
+    permitMonths,
+    buildMonths,
+    sellMonths: sellPhaseMonths,
+  });
+  const monthlyTax = taxSeries.reduce((a, b) => a + b, 0) / Math.max(1, taxSeries.length);
+  const monthlyInsurance = (purchasePrice * 0.004) / 12; // liability / vacant dwelling ~0.4%/yr (builder's risk is in construction)
   const monthlyHoa = property.hoaMonthly || 0;
   const monthlyUtilities = 300;
   // Fixed monthly = everything that's invariant of construction draw phase.
   // Construction loan interest is added separately via the draw schedule.
   const fixedMonthlyHolding = monthlyTax + monthlyInsurance + monthlyHoa + monthlyUtilities;
+  const fixedSeries = taxSeries.map((t) => t + monthlyInsurance + monthlyHoa + monthlyUtilities);
 
   // ── Construction draw schedule + financed cash-flow model ──────────────────
   // Hard-money construction loan by default (80% LTC @ 10% interest-only, 2 pts).
@@ -1733,9 +1780,10 @@ export function calculateAnalysis(
     constructionLtcPct: ltc,
     constructionRate: constRate,
     constructionPoints: constPoints,
-    upfrontEquity: downPayment + closingCosts,
+    upfrontEquity: downPayment + closingCosts + acquisitionOriginationFees,
     acquisitionLoanBalance: loanAmount,
     acquisitionMonthlyPayment: monthlyMortgage,
+    fixedMonthlyCosts: fixedSeries,
   });
   // Total holding = acquisition P&I (every month) + construction loan
   // interest (drawn balance only) + fixed monthly costs over T months.
@@ -1753,21 +1801,26 @@ export function calculateAnalysis(
       ? overrides.holdingCostMonthly * timelineMonths
       : naturalHolding;
 
-  // Selling costs. Default = 5% commission + 1.8% WA excise + 1% concessions
-  // + flat staging. Override = pin the dollar amount directly.
-  const agentCommission = expectedSalePrice * 0.05;
-  const exciseTax = expectedSalePrice * 0.018; // WA excise tax ~1.8%
-  const sellerConcessions = expectedSalePrice * 0.01;
-  const stagingCosts = strategy !== "flip_fix" ? 5000 : 3000;
-  const sellingCosts =
-    overrides?.sellingCosts ??
-    (agentCommission + exciseTax + sellerConcessions + stagingCosts);
+  // Selling costs. 5% commission + graduated WA REET (per sale, date-aware)
+  // + 1% concessions + staging. Override = pin the dollar amount directly.
+  const saleDate = projectedSaleDate(timelineMonths);
+  const sell = computeSellingCosts({
+    totalRevenue: expectedSalePrice,
+    units: strategy === "split_build" ? 2 : 1,
+    state: property.state,
+    city: property.city,
+    saleDate,
+    staging: strategy !== "flip_fix" ? 5000 : 3000,
+  });
+  const sellingCosts = overrides?.sellingCosts ?? sell.total;
 
   // Totals
   const totalProjectCost = acquisitionCost + constructionCost + totalHoldingCost + sellingCosts;
   const profit = expectedSalePrice - totalProjectCost;
   // Peak cash deployed = the most you ever had tied up (for sizing your bankroll).
-  const peakCashDeployed = downPayment + constructionCost + totalHoldingCost + closingCosts;
+  const peakCashDeployed = draw.peakCashDeployed > 0
+    ? draw.peakCashDeployed
+    : downPayment + constructionCost + totalHoldingCost + closingCosts;
   // ROI denominator: prefer the draw-schedule's weighted-average cash deployed.
   // This is what was actually tied up over the project life — much more
   // honest than peak. Falls back to peak if the draw schedule is degenerate
@@ -1777,6 +1830,14 @@ export function calculateAnalysis(
     : peakCashDeployed;
   const roi = cashInvestedForRoi > 0 ? (profit / cashInvestedForRoi) * 100 : 0;
   const annualizedRoi = timelineMonths > 0 ? roi * (12 / timelineMonths) : 0;
+  const irr = equityIrr(
+    downPayment + closingCosts + acquisitionOriginationFees,
+    draw.monthly.map((m) => m.cashDeployed),
+    profit,
+  );
+  const eqMultiple = equityMultiple(peakCashDeployed, profit);
+  const taxRatePct = financing.incomeTaxRatePct ?? DEFAULT_INCOME_TAX_RATE_PCT;
+  const afterTax = computeAfterTaxProfit(profit, taxRatePct);
   // Kept for back-compat with existing UI/sensitivity code that reads totalCashInvested.
   const totalCashInvested = cashInvestedForRoi;
 
@@ -1940,13 +2001,7 @@ export function calculateAnalysis(
     },
     baselineRun: ({ interestRatePct, constructionRatePct, costPerSqft: cps, salePriceMultiplier, extraMonths }) => {
       // Recompute everything that moves under stress.
-      const scenarioConstruction =
-        buildSqft * cps +
-        (strategy !== "flip_fix" ? 20000 : 0) +
-        (strategy !== "flip_fix" ? buildSqft * cps * 0.05 : 0) +
-        (strategy === "split_build" ? 35000 : strategy === "flip_fix" ? 5000 : 20000) +
-        buildSqft * cps * 0.12 +
-        (strategy !== "flip_fix" ? 25000 : 5000);
+      const scenarioConstruction = priceConstruction(cps).total;
       // Acquisition mortgage under stress — honor cash + hard-money flags.
       const scenarioMonthly = isAllCash
         ? 0
@@ -1969,15 +2024,25 @@ export function calculateAnalysis(
         upfrontEquity: downPayment + closingCosts + acquisitionOriginationFees,
         acquisitionLoanBalance: loanAmount,
         acquisitionMonthlyPayment: scenarioMonthly,
+        fixedMonthlyCosts: fixedMonthlyHolding,
       });
       const T = timelineMonths + extraMonths;
       const scenarioHolding =
         scenarioMonthly * T +
         scenarioDraw.totalConstructionInterest +
-        (monthlyTax + monthlyInsurance + monthlyHoa + monthlyUtilities) * T +
+        fixedMonthlyHolding * T +
         scenarioDraw.originationFees;
       const scenarioSale = baselineSalePrice * salePriceMultiplier;
-      const scenarioSellCosts = scenarioSale * 0.078; // 5% commission + 1.8% WA REET + 1% concessions
+      const scenarioSellCosts = overrides?.sellingCosts != null
+        ? overrides.sellingCosts * salePriceMultiplier
+        : computeSellingCosts({
+            totalRevenue: scenarioSale,
+            units: strategy === "split_build" ? 2 : 1,
+            state: property.state,
+            city: property.city,
+            saleDate: projectedSaleDate(T),
+            staging: strategy !== "flip_fix" ? 5000 : 3000,
+          }).total;
       const scenarioCash =
         scenarioDraw.weightedAvgCashDeployed > 0
           ? scenarioDraw.weightedAvgCashDeployed
@@ -2025,6 +2090,19 @@ export function calculateAnalysis(
     sensitivity,
     drawSchedule: draw,
     peakCashDeployed,
+    irr,
+    equityMultiple: eqMultiple,
+    afterTaxProfit: afterTax,
+    incomeTaxRatePct: taxRatePct,
+    costBreakdown,
+    sellingBreakdown: {
+      commission: Math.round(sell.commission),
+      excise: Math.round(sell.excise),
+      excisePct: Math.round(sell.excisePct * 100) / 100,
+      concessions: Math.round(sell.concessions),
+      staging: sell.staging,
+      basis: sell.basis,
+    },
   };
 }
 
@@ -2202,10 +2280,10 @@ export function calculateTownhomeAnalysis(
   // ── Timeline ──────────────────────────────────────────────────────────────
   // Townhomes: longer permit (city review for attached), but build faster per sqft
   // than SFR due to shared structure and repeated floor plans.
-  const permitMonths = 8;
+  const permitMonths = permitMonthsFor(property.city, "townhome");
   const totalSqft = unitCount * avgUnitSqft;
-  // ~500 sqft/month (faster than SFR's 400 sqft/mo due to repetition)
-  const buildMonths = Math.ceil((totalSqft / 500) * QUALITY_TIERS[tier].timeMultiplier);
+  // Repetitive attached plans build faster per sqft than a detached SFR.
+  const buildMonths = buildMonthsFor(totalSqft, tier, "townhome");
   const sellMonths = 3; // units sell sequentially, avg 3mo to clear
   const timelineMonths = permitMonths + buildMonths + sellMonths;
 
@@ -2218,20 +2296,16 @@ export function calculateTownhomeAnalysis(
   // shared walls, shared foundation runs, shared rooflines reduce per-unit cost.
   const attachedCostPerSqft = Math.round(costPerSqft * 0.82);
 
-  const demolitionCost = 20000;
-  const architectFees = totalSqft * attachedCostPerSqft * 0.05;
-  const permitFees = 30000 + unitCount * 3000; // per-unit permit fees
-  const contingency = totalSqft * attachedCostPerSqft * 0.12;
-  const landscaping = 15000 + unitCount * 3000;
+  const thHard = totalSqft * attachedCostPerSqft;
+  const thSoft = softCosts({
+    hardCost: thHard, newSqft: totalSqft,
+    demoSqft: property.currentSqft > 0 ? property.currentSqft : 0,
+    units: unitCount, existingUnits: property.currentSqft > 0 ? 1 : 0, lots: 1,
+    city: property.city, state: property.state,
+    geoHazard: hasGeoHazard(property.hazards ?? null),
+  });
   const constructionCost =
-    totalSqft * attachedCostPerSqft +
-    demolitionCost +
-    architectFees +
-    permitFees +
-    contingency +
-    landscaping +
-    hoaSetupCost +
-    sharedInfraCost;
+    thHard + thSoft.softTotal + thSoft.contingency + hoaSetupCost + sharedInfraCost;
 
   // ── Holding costs ─────────────────────────────────────────────────────────
   // Same financing semantics as the fresh_build path:
@@ -2267,10 +2341,14 @@ export function calculateTownhomeAnalysis(
     effectiveSalePricePerUnit = Math.round(compResult.value * avgUnitSqft * 0.90);
   }
 
-  const agentCommission = (effectiveSalePricePerUnit * unitCount) * 0.05;
-  const exciseTax = (effectiveSalePricePerUnit * unitCount) * 0.018;
-  const sellerConcessions = (effectiveSalePricePerUnit * unitCount) * 0.01;
-  const sellingCosts = agentCommission + exciseTax + sellerConcessions + 5000;
+  // Fee-simple townhomes close as separate sales — REET is graduated per sale.
+  const sellingCosts = computeSellingCosts({
+    totalRevenue: effectiveSalePricePerUnit * unitCount,
+    units: unitCount,
+    state: property.state,
+    city: property.city,
+    saleDate: projectedSaleDate(timelineMonths),
+  }).total;
   const expectedSalePrice = effectiveSalePricePerUnit * unitCount;
 
   // ── Profit ────────────────────────────────────────────────────────────────
@@ -2356,11 +2434,10 @@ export function calculateMultiFamilyAnalysis(
   const feasibility = checkFeasibility(property, "multifamily");
 
   // ── Timeline ──────────────────────────────────────────────────────────────
-  const permitMonths = 10; // full environmental review + design approval
+  const permitMonths = permitMonthsFor(property.city, "multifamily"); // design review + SEPA
   const totalSqft = totalUnits * avgUnitSqft;
-  // MF builds at ~700 sqft/month — stacked/repetitive floor plans are the most
-  // efficient residential construction type. Faster than SFR (400) or townhome (500).
-  const buildMonths = Math.ceil((totalSqft / 700) * QUALITY_TIERS[tier].timeMultiplier);
+  // Stacked/repetitive floor plans are the most efficient residential type.
+  const buildMonths = buildMonthsFor(totalSqft, tier, "multifamily");
   // Sell exit: takes longer to condo-convert + sell; rent exit: occupied sooner
   const sellMonths = exitType === "sell" ? 4 : 1;
   const timelineMonths = permitMonths + buildMonths + sellMonths;
@@ -2375,22 +2452,22 @@ export function calculateMultiFamilyAnalysis(
   // across many units). This is the standard industry adjustment.
   const mfCostPerSqft = Math.round(costPerSqft * 0.75);
 
-  const demolitionCost = 25000;
-  const architectFees = totalSqft * mfCostPerSqft * 0.06; // MF needs more detailed plans
-  const permitFees = 40000 + totalUnits * 4000;
-  const contingency = totalSqft * mfCostPerSqft * 0.12;
+  const mfHard = totalSqft * mfCostPerSqft;
+  const mfSoft = softCosts({
+    hardCost: mfHard, newSqft: totalSqft,
+    demoSqft: property.currentSqft > 0 ? property.currentSqft : 0,
+    units: totalUnits, existingUnits: property.currentSqft > 0 ? 1 : 0, lots: 1,
+    city: property.city, state: property.state, designPct: 6, // MF needs more detailed plans
+    geoHazard: hasGeoHazard(property.hazards ?? null),
+  });
   const commonAreaCost = totalUnits * 8000; // hallways, lobby, amenities
   const condoConversionTotal = exitType === "sell" ? condoConversionCost * totalUnits : 0;
-  const landscaping = 20000;
   const constructionCost =
-    totalSqft * mfCostPerSqft +
-    demolitionCost +
-    architectFees +
-    permitFees +
-    contingency +
+    mfHard +
+    mfSoft.softTotal +
+    mfSoft.contingency +
     commonAreaCost +
-    condoConversionTotal +
-    landscaping;
+    condoConversionTotal;
 
   // ── Holding costs ─────────────────────────────────────────────────────────
   // Same financing semantics as the fresh_build path:
@@ -2508,9 +2585,14 @@ export function calculateMultiFamilyAnalysis(
   }
 
   const totalRevenue = effectiveSalePricePerUnit * totalUnits;
-  const agentCommission = totalRevenue * 0.05;
-  const exciseTax = totalRevenue * 0.018;
-  const sellingCosts = agentCommission + exciseTax + totalRevenue * 0.01 + 5000;
+  // Condo units close as separate sales — REET graduated per unit.
+  const sellingCosts = computeSellingCosts({
+    totalRevenue,
+    units: totalUnits,
+    state: property.state,
+    city: property.city,
+    saleDate: projectedSaleDate(timelineMonths),
+  }).total;
   const expectedSalePrice = totalRevenue;
 
   const profit = expectedSalePrice - totalProjectCost - sellingCosts;
