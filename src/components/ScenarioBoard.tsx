@@ -356,6 +356,7 @@ function TweakField({
 export default function ScenarioBoard({
   property, tier, costPerSqft, financing,
   onCostPerSqftChange, onFinancingChange, onBestChange, onOverridesChange,
+  moreAssumptions,
 }: {
   property: PropertyData;
   tier: QualityTier;
@@ -367,12 +368,16 @@ export default function ScenarioBoard({
   /** Fires when the user pins/unpins quick-tweak overrides, so the page can
    *  keep the legacy engine (workbench, share, lender report) in sync. */
   onOverridesChange?: (o: OptimizerOverrides) => void;
+  /** Less-used inputs (quality tier, loan types, points, LTC, HOA, tax)
+   *  rendered behind "More assumptions" inside the same panel. */
+  moreAssumptions?: React.ReactNode;
 }) {
   const [exitFilter, setExitFilter] = useState<"all" | ScenarioExit>("all");
   const [showLongShots, setShowLongShots] = useState(false);
   const [showAllScenarios, setShowAllScenarios] = useState(false);
   const [bestOpen, setBestOpen] = useState(true); // winner arrives expanded
   const [tweaksOpen, setTweaksOpen] = useState(true); // prominent, open by default
+  const [moreOpen, setMoreOpen] = useState(false);
   // User-pinned assumptions (quick-tweak bar)
   const [sellPpsfOverride, setSellPpsfOverride] = useState<number | undefined>(undefined);
   const [buildSqftOverride, setBuildSqftOverride] = useState<number | undefined>(undefined);
@@ -529,9 +534,10 @@ export default function ScenarioBoard({
         </div>
       )}
 
-      {/* ── Quick tweaks — the numbers investors argue about most ──────────
-          Prominent, directly under the verdict: change an assumption and the
-          verdict above + every scenario below re-price instantly. */}
+      {/* ── Assumptions — the ONE place for every input ────────────────────
+          Prominent, directly under the verdict: the numbers investors argue
+          about most up top; everything else behind "More assumptions".
+          Change anything and the verdict + every scenario re-price live. */}
       <div className="mt-3 rounded-2xl overflow-hidden border-2 border-emerald-200 dark:border-emerald-800/60 bg-white dark:bg-slate-800 shadow-sm">
         <button
           onClick={() => setTweaksOpen(!tweaksOpen)}
@@ -539,9 +545,9 @@ export default function ScenarioBoard({
         >
           <span className="flex items-center gap-2">
             <SlidersHorizontal size={15} />
-            Quick tweaks
+            Assumptions
             <span className="font-medium text-emerald-600/80 dark:text-emerald-400/80 text-xs hidden sm:inline">
-              — sqft, price, timeline, financing
+              — size, price, cost, timeline, financing
             </span>
             {tweaksActive && (
               <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[9px] font-bold">
@@ -553,7 +559,7 @@ export default function ScenarioBoard({
         </button>
         {tweaksOpen && (
           <div className="p-3.5">
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <TweakField
                 label="Build sqft"
                 unit="sqft"
@@ -588,10 +594,21 @@ export default function ScenarioBoard({
                 onCommit={(v) => v != null && onFinancingChange?.({ ...financing, downPaymentPct: Math.min(100, v) })}
               />
               <TweakField
-                label="Constr. loan"
+                label="Purchase loan rate"
                 unit="%/yr"
-                value={financing.constructionRate ?? 10}
-                onCommit={(v) => v != null && onFinancingChange?.({ ...financing, constructionRate: v })}
+                value={financing.type === "cash" ? undefined : financing.interestRate}
+                placeholder={financing.type === "cash" ? "all cash" : undefined}
+                onCommit={(v) => v != null && financing.type !== "cash" && onFinancingChange?.({ ...financing, interestRate: v })}
+              />
+              <TweakField
+                label="Construction loan rate"
+                unit="%/yr"
+                value={(financing.constructionFinancing ?? "hard_money") === "cash" ? undefined : financing.constructionRate ?? 10}
+                placeholder={(financing.constructionFinancing ?? "hard_money") === "cash" ? "all cash" : undefined}
+                onCommit={(v) =>
+                  v != null && (financing.constructionFinancing ?? "hard_money") !== "cash" &&
+                  onFinancingChange?.({ ...financing, constructionFinancing: "custom", constructionRate: v })
+                }
               />
             </div>
             <div className="flex items-center justify-between mt-2.5">
@@ -607,6 +624,18 @@ export default function ScenarioBoard({
                 </button>
               )}
             </div>
+            {moreAssumptions && (
+              <div className="mt-3 pt-3 border-t border-gray-100 dark:border-slate-700">
+                <button
+                  onClick={() => setMoreOpen(!moreOpen)}
+                  className="w-full flex items-center justify-between text-xs font-semibold text-gray-600 dark:text-gray-300"
+                >
+                  <span>More assumptions <span className="font-normal text-gray-400">— quality, loan types &amp; points, HOA, tax</span></span>
+                  {moreOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                </button>
+                {moreOpen && <div className="mt-3">{moreAssumptions}</div>}
+              </div>
+            )}
           </div>
         )}
       </div>

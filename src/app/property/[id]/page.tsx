@@ -1383,93 +1383,14 @@ export default function PropertyAnalysis() {
     return getDefaultSellPricePerSqft(effectiveProperty, qualityTier, strategy as Strategy);
   };
 
-  return (
-    <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-slate-900">
-      <Navigation />
-
-      <main className="flex-1 px-4 py-6 pb-28 md:pb-8 max-w-3xl mx-auto w-full">
-
-        {/* Header */}
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-3">
-            <button onClick={() => router.push("/")} className="p-2 hover:bg-gray-200 dark:hover:bg-slate-700 rounded-lg">
-              <ArrowLeft size={20} className="text-gray-600 dark:text-gray-400" />
-            </button>
-            <div>
-              <h1 className="text-base font-bold text-gray-900 dark:text-white leading-tight">{property.address}</h1>
-              <p className="text-xs text-gray-500">{property.city}, {property.state} {property.zip} · {property.county} Co.</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <DownloadReportButton address={property.address} />
-            <button onClick={handleShare} className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50">
-              <Share2 size={14} /> <span className="hidden sm:inline">Share</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Property stats bar */}
-        <div className="flex gap-2 overflow-x-auto scrollbar-hide mb-5 pb-1">
-          {/* Ask price — editable chip */}
-          <AskPriceChip
-            listingPrice={property.listingPrice}
-            priceSource={property.priceSource}
-            override={listPriceOverride}
-            onOverride={setListPriceOverride}
-          />
-          {/* Cross-check signals — surface Zestimate, last-sold, list date, and
-              a "verify on Redfin" link right next to the editable price so the
-              user can sanity-check before underwriting. Especially important
-              when APIllow returns a stale or wrong number (e.g. last-sold price
-              instead of current list). */}
-          <PriceCrossCheckChip property={property} />
-          {[
-            { label: "Lot", value: `${property.lotSizeSqft.toLocaleString()} sqft` },
-            { label: "Zone", value: property.zoningCode },
-            { label: "Home", value: `${property.beds}bd/${property.baths}ba` },
-            { label: "Built", value: property.yearBuilt.toString() },
-          ].map((s) => (
-            <div key={s.label} className="flex-shrink-0 bg-white dark:bg-slate-800 border border-gray-100 dark:border-slate-700 rounded-xl px-3 py-2">
-              <p className="text-[10px] text-gray-400">{s.label}</p>
-              <p className="text-xs font-bold text-gray-900 dark:text-white">{s.value}</p>
-            </div>
-          ))}
-        </div>
-
-        {/* Non-KC banner */}
-        {property.isKingCounty === false && (
-          <div className="mb-5 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800/40 rounded-2xl p-4 flex items-start gap-3">
-            <Info size={16} className="text-blue-600 flex-shrink-0 mt-0.5" />
-            <p className="text-xs text-blue-800 dark:text-blue-300 leading-relaxed">
-              <strong>Limited data outside King County.</strong> Parcel GIS, typology chart, and assessor roll are KC-only.
-              Pricing uses Nominatim + APIllow. Verify zoning with the local assessor before deciding.
-            </p>
-          </div>
-        )}
-
-        {/* ── Scenario Optimizer — verdict-first best play ──────────────────── */}
-        {effectiveProperty && (
-          <ScenarioBoard
-            property={effectiveProperty}
-            tier={qualityTier}
-            costPerSqft={costPerSqft}
-            financing={financing}
-            onCostPerSqftChange={setCostPerSqft}
-            onFinancingChange={setFinancing}
-            onBestChange={setOptimizerBest}
-            onOverridesChange={setQuickPins}
-          />
-        )}
-
-        {/* ── Controls — Quality tier + Financing ──────────────────────────────
-            Collapsed by default in the verdict-first layout: the optimizer
-            above re-runs live whenever these assumptions change. */}
-        <div className="mb-5">
-        <Accordion label="Assumptions — quality, financing & tax">
+  // Less-used assumptions, rendered inside the ScenarioBoard's single
+  // Assumptions panel (build cost, down payment and loan rates live in its
+  // top grid — one place for every input).
+  const moreAssumptions = (
         <div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div>
-              <label className="text-xs font-semibold text-gray-600 dark:text-gray-400 mb-2 block">Construction Quality</label>
+              <label className="text-xs font-semibold text-gray-600 dark:text-gray-400 mb-2 block">Construction quality <span className="font-normal text-gray-400">(sets build cost)</span></label>
               <div className="flex gap-1 bg-gray-100 dark:bg-slate-700 p-1 rounded-xl">
                 {tierLabels.map((t) => (
                   <button key={t} onClick={() => handleTierChange(t)}
@@ -1480,18 +1401,9 @@ export default function PropertyAnalysis() {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-2 mt-2">
-                <span className="text-[11px] text-gray-500">Cost/sqft:</span>
-                <div className="relative">
-                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs text-gray-400">$</span>
-                  <input type="number" value={costPerSqft} onChange={(e) => setCostPerSqft(Number(e.target.value))}
-                    className="w-20 pl-5 pr-2 py-1 text-xs bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-lg text-gray-900 dark:text-white" />
-                </div>
-                <span className="text-[11px] text-gray-400">/sqft</span>
-              </div>
             </div>
             <div>
-              <label className="text-xs font-semibold text-gray-600 dark:text-gray-400 mb-2 block">Financing</label>
+              <label className="text-xs font-semibold text-gray-600 dark:text-gray-400 mb-2 block">Purchase loan type</label>
               <div className="flex gap-1 bg-gray-100 dark:bg-slate-700 p-1 rounded-xl mb-2">
                 {(["traditional", "interest_only", "hard_money", "cash"] as const).map((ft) => (
                   <button key={ft} onClick={() => {
@@ -1527,22 +1439,6 @@ export default function PropertyAnalysis() {
                 ))}
               </div>
               <div className="flex items-center gap-4">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-gray-500">Down:</span>
-                  <input type="number" value={financing.downPaymentPct}
-                    onChange={(e) => setFinancing({ ...financing, downPaymentPct: Number(e.target.value) })}
-                    className="w-14 px-2 py-1 text-xs bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-lg text-gray-900 dark:text-white" />
-                  <span className="text-[11px] text-gray-400">%</span>
-                </div>
-                {financing.type !== "cash" && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-gray-500">Rate:</span>
-                    <input type="number" step="0.125" value={financing.interestRate}
-                      onChange={(e) => setFinancing({ ...financing, interestRate: Number(e.target.value) })}
-                      className="w-16 px-2 py-1 text-xs bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-lg text-gray-900 dark:text-white" />
-                    <span className="text-[11px] text-gray-400">%</span>
-                  </div>
-                )}
                 {/* Points field — visible for hard money + IO since both can
                     have origination fees. One point = 1% of loan size, paid
                     upfront at closing, added to acquisitionCost. */}
@@ -1628,18 +1524,6 @@ export default function PropertyAnalysis() {
                   <span className="text-[11px] text-gray-400">%</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-gray-500">Rate:</span>
-                  <input type="number" step="0.25" min="0"
-                    value={financing.constructionRate ?? 10}
-                    onChange={(e) => setFinancing({
-                      ...financing,
-                      constructionFinancing: "custom",
-                      constructionRate: Number(e.target.value),
-                    })}
-                    className="w-16 px-2 py-1 text-xs bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-lg text-gray-900 dark:text-white" />
-                  <span className="text-[11px] text-gray-400">% APR</span>
-                </div>
-                <div className="flex items-center gap-1.5">
                   <span className="text-[11px] text-gray-500">Points:</span>
                   <input type="number" step="0.25" min="0"
                     value={financing.constructionPoints ?? 2}
@@ -1683,8 +1567,87 @@ export default function PropertyAnalysis() {
             </p>
           </div>
         </div>
-        </Accordion>
+  );
+
+  return (
+    <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-slate-900">
+      <Navigation />
+
+      <main className="flex-1 px-4 py-6 pb-28 md:pb-8 max-w-3xl mx-auto w-full">
+
+        {/* Header */}
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-3">
+            <button onClick={() => router.push("/")} className="p-2 hover:bg-gray-200 dark:hover:bg-slate-700 rounded-lg">
+              <ArrowLeft size={20} className="text-gray-600 dark:text-gray-400" />
+            </button>
+            <div>
+              <h1 className="text-base font-bold text-gray-900 dark:text-white leading-tight">{property.address}</h1>
+              <p className="text-xs text-gray-500">{property.city}, {property.state} {property.zip} · {property.county} Co.</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <DownloadReportButton address={property.address} />
+            <button onClick={handleShare} className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50">
+              <Share2 size={14} /> <span className="hidden sm:inline">Share</span>
+            </button>
+          </div>
         </div>
+
+        {/* Property stats bar */}
+        <div className="flex gap-2 overflow-x-auto scrollbar-hide mb-5 pb-1">
+          {/* Ask price — editable chip */}
+          <AskPriceChip
+            listingPrice={property.listingPrice}
+            priceSource={property.priceSource}
+            override={listPriceOverride}
+            onOverride={setListPriceOverride}
+          />
+          {/* Cross-check signals — surface Zestimate, last-sold, list date, and
+              a "verify on Redfin" link right next to the editable price so the
+              user can sanity-check before underwriting. Especially important
+              when APIllow returns a stale or wrong number (e.g. last-sold price
+              instead of current list). */}
+          <PriceCrossCheckChip property={property} />
+          {[
+            { label: "Lot", value: `${property.lotSizeSqft.toLocaleString()} sqft` },
+            { label: "Zone", value: property.zoningCode },
+            { label: "Home", value: `${property.beds}bd/${property.baths}ba` },
+            { label: "Built", value: property.yearBuilt.toString() },
+          ].map((s) => (
+            <div key={s.label} className="flex-shrink-0 bg-white dark:bg-slate-800 border border-gray-100 dark:border-slate-700 rounded-xl px-3 py-2">
+              <p className="text-[10px] text-gray-400">{s.label}</p>
+              <p className="text-xs font-bold text-gray-900 dark:text-white">{s.value}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* Non-KC banner */}
+        {property.isKingCounty === false && (
+          <div className="mb-5 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800/40 rounded-2xl p-4 flex items-start gap-3">
+            <Info size={16} className="text-blue-600 flex-shrink-0 mt-0.5" />
+            <p className="text-xs text-blue-800 dark:text-blue-300 leading-relaxed">
+              <strong>Limited data outside King County.</strong> Parcel GIS, typology chart, and assessor roll are KC-only.
+              Pricing uses Nominatim + APIllow. Verify zoning with the local assessor before deciding.
+            </p>
+          </div>
+        )}
+
+        {/* ── Scenario Optimizer — verdict-first best play ──────────────────── */}
+        {effectiveProperty && (
+          <ScenarioBoard
+            property={effectiveProperty}
+            tier={qualityTier}
+            costPerSqft={costPerSqft}
+            financing={financing}
+            onCostPerSqftChange={setCostPerSqft}
+            onFinancingChange={setFinancing}
+            onBestChange={setOptimizerBest}
+            onOverridesChange={setQuickPins}
+            moreAssumptions={moreAssumptions}
+          />
+        )}
+
 
         {/* ── Research — neighborhood, comps, permits ──────────────────────── */}
         <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mt-6 mb-2 px-1">Research</p>
