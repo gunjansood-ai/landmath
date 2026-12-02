@@ -14,17 +14,21 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Camera, Copy, Download, ImageIcon, Loader2 } from "lucide-react";
+import { AlertTriangle, Camera, ChevronLeft, ChevronRight, Copy, Download, ImageIcon, Loader2, Maximize2, X } from "lucide-react";
+import StylePicker from "@/components/StylePicker";
 import { buildBrief, viewsFor } from "@/lib/render/brief";
 import { computeSitePlan, guessLotDims, sitePlanSvg } from "@/lib/render/site-plan";
 import {
-  STYLE_IDS,
-  STYLE_LABELS,
+  FRONT_IDS,
+  FRONT_LABELS,
+  ROOF_IDS,
+  ROOF_LABELS,
   VIEW_LABELS,
   streetFromAddress,
   type DesignPicks,
   type PlanSetbacks,
   type RenderMeta,
+  type StyleId,
   type ViewId,
 } from "@/lib/render/types";
 import type { ZoningAnswer } from "@/lib/research/service";
@@ -41,6 +45,8 @@ interface Props {
   suggestedSqft?: number;
   /** Told whenever the saved renderings for this property change. */
   onRenders?: (renders: RenderMeta[]) => void;
+  /** Style chosen on the entry card; applied once the saved design has loaded. */
+  presetStyle?: StyleId | null;
 }
 
 type SetbackForm = Record<"frontFt" | "rearFt" | "sideFt" | "streetSideFt" | "upperSideFt" | "maxHeightFt" | "maxLotCoveragePct", string>;
@@ -56,6 +62,8 @@ function defaultPicks(p: Props): DesignPicks {
   const sqft = p.suggestedSqft && p.suggestedSqft > 600 ? Math.round(p.suggestedSqft / 50) * 50 : Math.round(((p.lotSizeSqft || 8000) * 0.4) / 100) * 100;
   return {
     style: "nw_midcentury",
+    roof: "auto",
+    frontCharacter: "auto",
     levels: 2,
     basement: false,
     targetSqft: sqft,
@@ -111,10 +119,11 @@ async function svgToPngDataUrl(svg: string): Promise<string> {
 }
 
 export default function ConceptRenderings(props: Props) {
-  const { propertyKey, city, state, county, zoningCode, lotSizeSqft, onRenders } = props;
+  const { propertyKey, city, state, county, zoningCode, lotSizeSqft, onRenders, presetStyle } = props;
   const storageKey = `landmath-design-${propertyKey}`;
 
-  const [picks, setPicks] = useState<DesignPicks>(() => defaultPicks(props));
+  // A style tapped on the entry card wins over the default and over a saved design's style.
+  const [picks, setPicks] = useState<DesignPicks>(() => ({ ...defaultPicks(props), ...(props.presetStyle ? { style: props.presetStyle } : {}) }));
   const [sb, setSb] = useState<SetbackForm>(EMPTY_SETBACKS);
   const [sbSource, setSbSource] = useState<"none" | "research" | "saved">("none");
   const [renders, setRenders] = useState<RenderMeta[]>([]);
@@ -122,6 +131,8 @@ export default function ConceptRenderings(props: Props) {
   const [busyView, setBusyView] = useState<ViewId | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<ViewId | null>(null);
+  /** Index into `renders` of the picture shown full-screen, or null. */
+  const [zoom, setZoom] = useState<number | null>(null);
   const hydrated = useRef(false);
 
   // Restore saved picks, then fill any blank setbacks from zoning research.
@@ -133,7 +144,7 @@ export default function ConceptRenderings(props: Props) {
         const raw = localStorage.getItem(storageKey);
         if (raw) {
           const saved = JSON.parse(raw) as { picks?: Partial<DesignPicks>; sb?: Partial<SetbackForm> };
-          if (saved.picks) setPicks((p) => ({ ...p, ...saved.picks }));
+          if (saved.picks) setPicks((p) => ({ ...p, ...saved.picks, ...(presetStyle ? { style: presetStyle } : {}) }));
           if (saved.sb) savedSb = { ...EMPTY_SETBACKS, ...saved.sb };
         }
       } catch {}
@@ -178,7 +189,26 @@ export default function ConceptRenderings(props: Props) {
     return () => {
       cancelled = true;
     };
+    // presetStyle is read once, when the studio opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageKey, propertyKey, state, city, county, zoningCode, lotSizeSqft]);
+
+  // Full-screen viewer: Esc closes, arrows step through the saved pictures.
+  useEffect(() => {
+    if (zoom === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setZoom(null);
+      if (e.key === "ArrowRight") setZoom((z) => (z === null ? z : Math.min(renders.length - 1, z + 1)));
+      if (e.key === "ArrowLeft") setZoom((z) => (z === null ? z : Math.max(0, z - 1)));
+    };
+    window.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [zoom, renders.length]);
 
   // Keep the entry card's banner in step with what's saved.
   useEffect(() => {
@@ -290,18 +320,44 @@ export default function ConceptRenderings(props: Props) {
 
       {/* 2 — Design picks */}
       <div>
-        <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-2">Design</p>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-          <label className="col-span-2">
-            <span className={labelCls}>Style</span>
-            <select value={picks.style} onChange={(e) => set("style", e.target.value as DesignPicks["style"])} className={inputCls}>
-              {STYLE_IDS.map((s) => (
-                <option key={s} value={s}>
-                  {STYLE_LABELS[s]}
+        <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-2">Style</p>
+        <StylePicker value={picks.style} onChange={(style) => set("style", style)} />
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <label>
+            <span className={labelCls}>Roofline</span>
+            <select value={picks.roof} onChange={(e) => set("roof", e.target.value as DesignPicks["roof"])} className={inputCls}>
+              {ROOF_IDS.map((r) => (
+                <option key={r} value={r}>
+                  {ROOF_LABELS[r]}
                 </option>
               ))}
             </select>
           </label>
+          <label>
+            <span className={labelCls}>Street elevation</span>
+            <select value={picks.frontCharacter} onChange={(e) => set("frontCharacter", e.target.value as DesignPicks["frontCharacter"])} className={inputCls}>
+              {FRONT_IDS.map((f) => (
+                <option key={f} value={f}>
+                  {FRONT_LABELS[f]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="col-span-2">
+            <span className={labelCls}>Describe the look in your own words (optional, 300 characters)</span>
+            <input
+              value={picks.notes}
+              onChange={(e) => set("notes", e.target.value.slice(0, 300))}
+              placeholder="e.g. warm stone at the entry, big black-framed windows, entry court with a Japanese maple"
+              className={inputCls}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div>
+        <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-2">Size and site</p>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
           <label>
             <span className={labelCls}>Finished sq ft</span>
             <input type="number" step={50} min={600} value={picks.targetSqft} onChange={setNum("targetSqft")} className={inputCls} />
@@ -395,15 +451,6 @@ export default function ConceptRenderings(props: Props) {
               </label>
             </>
           )}
-          <label className="col-span-2 md:col-span-4">
-            <span className={labelCls}>Anything else (optional, 300 characters)</span>
-            <input
-              value={picks.notes}
-              onChange={(e) => set("notes", e.target.value.slice(0, 300))}
-              placeholder="e.g. entry court with a reflecting pool and a Japanese maple"
-              className={inputCls}
-            />
-          </label>
         </div>
       </div>
 
@@ -475,8 +522,18 @@ export default function ConceptRenderings(props: Props) {
                           Generating… this can take up to two minutes.
                         </div>
                       ) : latest ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={`/api/render/image?id=${latest.id}`} alt={`${VIEW_LABELS[v]} concept rendering`} className="h-full w-full object-cover" loading="lazy" />
+                        <button
+                          type="button"
+                          onClick={() => setZoom(renders.findIndex((r) => r.id === latest.id))}
+                          className="group relative h-full w-full cursor-zoom-in"
+                          aria-label={`Enlarge the ${VIEW_LABELS[v]} rendering`}
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={`/api/render/image?id=${latest.id}`} alt={`${VIEW_LABELS[v]} concept rendering`} className="h-full w-full object-cover" loading="lazy" />
+                          <span className="absolute right-2 top-2 rounded-md bg-black/55 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                            <Maximize2 size={13} />
+                          </span>
+                        </button>
                       ) : (
                         <ImageIcon size={22} className="text-gray-300 dark:text-slate-600" />
                       )}
@@ -516,17 +573,82 @@ export default function ConceptRenderings(props: Props) {
         <details className="text-xs">
           <summary className="cursor-pointer text-gray-500 dark:text-slate-400">All saved renderings ({renders.length})</summary>
           <div className="mt-2 grid grid-cols-2 md:grid-cols-4 gap-2">
-            {renders.map((r) => (
-              <a key={r.id} href={`/api/render/image?id=${r.id}`} target="_blank" rel="noopener noreferrer" className="block">
+            {renders.map((r, idx) => (
+              <button key={r.id} type="button" onClick={() => setZoom(idx)} className="block cursor-zoom-in text-left">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={`/api/render/image?id=${r.id}`} alt={`${VIEW_LABELS[r.view] ?? r.view} rendering`} className="aspect-[3/2] w-full rounded-lg object-cover" loading="lazy" />
                 <span className="mt-1 block text-[10px] text-gray-400">
                   {VIEW_LABELS[r.view] ?? r.view} · {new Date(r.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
                 </span>
-              </a>
+              </button>
             ))}
           </div>
         </details>
+      )}
+
+      {/* Full-screen viewer */}
+      {zoom !== null && renders[zoom] && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Rendering viewer"
+          className="fixed inset-0 z-[100] flex flex-col bg-black/90"
+          onClick={() => setZoom(null)}
+        >
+          <div className="flex items-center justify-between gap-3 px-4 py-3 text-white" onClick={(e) => e.stopPropagation()}>
+            <p className="min-w-0 truncate text-sm font-medium">
+              {VIEW_LABELS[renders[zoom].view] ?? renders[zoom].view}
+              <span className="ml-2 text-xs font-normal text-white/60">
+                {zoom + 1} of {renders.length} · {new Date(renders[zoom].createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+              </span>
+            </p>
+            <div className="flex shrink-0 items-center gap-2">
+              <a
+                href={`/api/render/image?id=${renders[zoom].id}`}
+                download={`rendering-${renders[zoom].view}.jpg`}
+                className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-medium hover:bg-white/25"
+              >
+                <Download size={13} /> Save
+              </a>
+              <button onClick={() => setZoom(null)} aria-label="Close viewer" className="rounded-lg bg-white/15 p-1.5 hover:bg-white/25">
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+          <div className="relative flex min-h-0 flex-1 items-center justify-center px-2 pb-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={`/api/render/image?id=${renders[zoom].id}`}
+              alt={`${VIEW_LABELS[renders[zoom].view] ?? "Concept"} rendering, enlarged`}
+              className="max-h-full max-w-full rounded-lg object-contain"
+              onClick={(e) => e.stopPropagation()}
+            />
+            {zoom > 0 && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setZoom(zoom - 1);
+                }}
+                aria-label="Previous rendering"
+                className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-white/15 p-2 text-white hover:bg-white/30"
+              >
+                <ChevronLeft size={20} />
+              </button>
+            )}
+            {zoom < renders.length - 1 && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setZoom(zoom + 1);
+                }}
+                aria-label="Next rendering"
+                className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-white/15 p-2 text-white hover:bg-white/30"
+              >
+                <ChevronRight size={20} />
+              </button>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

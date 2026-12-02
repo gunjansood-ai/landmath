@@ -14,7 +14,17 @@
  *   • the model redrawing the site plan instead of photographing a house
  */
 
-import { STYLE_LABELS, VIEW_LABELS, type DesignPicks, type SitePlan, type StyleId, type ViewId } from "./types";
+import {
+  effectiveRoof,
+  STYLE_LABELS,
+  VIEW_LABELS,
+  type DesignPicks,
+  type FrontId,
+  type RoofKind,
+  type SitePlan,
+  type StyleId,
+  type ViewId,
+} from "./types";
 
 const STYLE_BRIEF: Record<StyleId, { look: string; roof: string }> = {
   nw_midcentury: {
@@ -26,6 +36,11 @@ const STYLE_BRIEF: Record<StyleId, { look: string; roof: string }> = {
     look:
       "Clean contemporary Northwest: simple rectangular volumes; smooth off-white stucco or fibre-cement panels with warm wood accent cladding; large floor-to-ceiling windows with slim dark frames; minimal trim.",
     roof: "a flat roof with a slim parapet",
+  },
+  transitional: {
+    look:
+      "Transitional Northwest: traditional gabled forms with modern detailing; smooth painted siding or light stucco; dark-framed windows; a section of warm wood or stone at the entry; minimal trim; large, simply divided windows.",
+    roof: "medium-pitch gabled roofs in dark metal or shingle",
   },
   modern_farmhouse: {
     look:
@@ -43,6 +58,29 @@ const STYLE_BRIEF: Record<StyleId, { look: string; roof: string }> = {
     roof: "hipped and gabled roofs in dark shingle",
   },
 };
+
+/** Roof wording when the user overrides the style's own roofline. */
+const ROOF_BRIEF: Record<RoofKind, string> = {
+  flat: "a flat roof with a slim parapet or thin projecting eave",
+  shed: "a single low-slope (shed) roof with deep overhanging eaves",
+  gable: "pitched gabled roofs with clean eaves",
+  hip: "hipped roofs with even eaves on all sides",
+};
+
+const FRONT_BRIEF: Record<Exclude<FrontId, "auto">, string> = {
+  symmetrical:
+    "The street elevation is symmetrical and formal: matching windows either side of a front door centred on the living part of the house.",
+  asymmetrical:
+    "The street elevation is deliberately asymmetrical: offset volumes of different heights, with the front door set to one side.",
+  porch: "A deep covered front porch runs across the living part of the street elevation, sheltering the front door.",
+};
+
+/** Shape language for the massing line, so pitched-roof houses aren't described as boxes. */
+function shapeLine(roof: RoofKind): string {
+  return roof === "flat" || roof === "shed"
+    ? "so it reads as a large family house — long and low — NOT a mansion and NOT a tall building."
+    : "so it reads as a large family house with a clear pitched roofline — NOT a mansion, NOT a tall building, and NOT a flat-roofed box.";
+}
 
 const ft = (n: number) => `${Math.round(n)} feet`;
 const sf = (n: number) => `${Math.round(n).toLocaleString("en-US")} square feet`;
@@ -110,6 +148,9 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
   const where = [opts.city, opts.state].filter(Boolean).join(", ");
   const levelsWord = picks.levels === 1 ? "one storey" : picks.levels === 2 ? "exactly two storeys" : "exactly three storeys";
   const prog = plan.program;
+  const roof = effectiveRoof(picks);
+  // A picked roofline replaces the style's own; "auto" keeps the style's wording.
+  const roofText = picks.roof && picks.roof !== "auto" ? ROOF_BRIEF[roof] : style.roof;
 
   const refs: string[] = [];
   if (opts.hasPlanImage) {
@@ -134,14 +175,15 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     "",
     "MASSING — get the scale right",
     `The house is ${ft(plan.house.w)} wide (${carLengths(plan.house.w)}) and ${ft(plan.house.h)} deep, ${levelsWord} above ground${picks.basement ? " over a lower level that is mostly below grade" : ", with no basement showing"}, about ${sf(prog.totalSqft)} in total.`,
-    `Total height is only ${ft(prog.heightFt)}, so it reads as a large family house — long and low — NOT a mansion and NOT a tall building. Floor-to-floor height is about 10 feet.`,
+    `Total height is only ${ft(prog.heightFt)} to the top of the roof, ${shapeLine(roof)} Floor-to-floor height is about 10 feet.`,
     plan.upperEnvelope
       ? `The upper level is narrower than the main level: it steps in from the side walls, leaving a strip of lower roof along the sides. Nothing cantilevers out beyond the floor below.`
       : `Upper floors sit directly over the floor below. Nothing cantilevers out beyond the floor below.`,
     "",
     "STYLE AND MATERIALS",
     `${STYLE_LABELS[picks.style]}. ${style.look}`,
-    `Roof: ${style.roof}.`,
+    `Roof: ${roofText}.${roof === "gable" || roof === "hip" ? " Keep the pitch moderate so the whole house stays within the height above." : ""}`,
+    ...(picks.frontCharacter && picks.frontCharacter !== "auto" ? [FRONT_BRIEF[picks.frontCharacter]] : []),
     `Upper-level windows are LARGE — generous, well-proportioned openings, not small punched windows.`,
     "",
     "ENTRY, GARAGE AND DRIVEWAY",
@@ -152,7 +194,7 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     "Mature but low, tidy planting: lawn, ground cover, a few specimen trees set well away from the house. Planting must NOT hide the house. No tall hedges across the front.",
     "For scale, include one adult walking on the path and one mid-size SUV parked on the driveway or at the kerb.",
   ];
-  if (picks.notes.trim()) lines.push("", "ALSO", picks.notes.trim());
+  if (picks.notes.trim()) lines.push("", "THE OWNER'S OWN DESCRIPTION — follow it where it does not conflict with the rules above", picks.notes.trim());
   lines.push(
     "",
     cameraLine(view, picks, plan),

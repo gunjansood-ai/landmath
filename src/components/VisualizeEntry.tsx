@@ -13,9 +13,10 @@
  */
 
 import { useEffect, useState } from "react";
-import { Camera, ChevronUp, ImageIcon, Ruler, Sparkles } from "lucide-react";
+import { ChevronUp, Sparkles } from "lucide-react";
 import ConceptRenderings from "@/components/ConceptRenderings";
-import { VIEW_LABELS, type RenderMeta } from "@/lib/render/types";
+import StylePicker from "@/components/StylePicker";
+import { VIEW_LABELS, type RenderMeta, type StyleId } from "@/lib/render/types";
 
 interface Props {
   open: boolean;
@@ -35,6 +36,12 @@ export const VISUALIZE_ANCHOR = "visualize";
 export default function VisualizeEntry({ open, onOpenChange, ...studio }: Props) {
   const { propertyKey } = studio;
   const [renders, setRenders] = useState<RenderMeta[]>([]);
+  /** Style tapped on the card — carried into the studio. */
+  const [preset, setPreset] = useState<StyleId | null>(null);
+  const pickStyle = (style: StyleId) => {
+    setPreset(style);
+    onOpenChange(true);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -96,40 +103,27 @@ export default function VisualizeEntry({ open, onOpenChange, ...studio }: Props)
         )}
 
         {!open && !hero && (
-          <button
-            onClick={() => onOpenChange(true)}
-            className="group flex w-full items-center gap-4 bg-gradient-to-r from-emerald-50 via-white to-amber-50 p-4 text-left dark:from-emerald-900/20 dark:via-slate-800 dark:to-amber-900/10 md:p-5"
-          >
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gray-900 text-white dark:bg-white dark:text-gray-900">
-              <Sparkles size={22} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-base font-bold text-gray-900 dark:text-white leading-tight">See what you could build here</span>
-              <span className="mt-0.5 block text-xs text-gray-600 dark:text-slate-300">
-                A to-scale site plan from this lot&apos;s real setbacks, then photo-style views of a house that fits.
+          <div className="bg-gradient-to-r from-emerald-50 via-white to-amber-50 p-4 dark:from-emerald-900/20 dark:via-slate-800 dark:to-amber-900/10 md:p-5">
+            <div className="flex items-center gap-4">
+              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gray-900 text-white dark:bg-white dark:text-gray-900">
+                <Sparkles size={22} />
               </span>
-              <span className="mt-2 flex flex-wrap gap-1.5">
-                {(
-                  [
-                    [Ruler, "Site plan"],
-                    [Camera, "Street view"],
-                    [ImageIcon, "Rear garden"],
-                    [ImageIcon, "Aerial"],
-                  ] as const
-                ).map(([Icon, label]) => (
-                  <span
-                    key={label}
-                    className="inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-medium text-gray-700 ring-1 ring-gray-200 dark:bg-slate-700 dark:text-slate-200 dark:ring-slate-600"
-                  >
-                    <Icon size={11} /> {label}
-                  </span>
-                ))}
-              </span>
-            </span>
-            <span className="shrink-0 rounded-xl bg-gray-900 px-3.5 py-2 text-xs font-semibold text-white group-hover:bg-gray-700 dark:bg-white dark:text-gray-900">
-              Design &amp; render
-            </span>
-          </button>
+              <div className="min-w-0 flex-1">
+                <p className="text-base font-bold text-gray-900 dark:text-white leading-tight">See what you could build here</p>
+                <p className="mt-0.5 text-xs text-gray-600 dark:text-slate-300">
+                  A to-scale site plan from this lot&apos;s real setbacks, then photo-style views of a house that fits.
+                </p>
+              </div>
+              <button
+                onClick={() => onOpenChange(true)}
+                className="shrink-0 rounded-xl bg-gray-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-gray-700 dark:bg-white dark:text-gray-900"
+              >
+                Design &amp; render
+              </button>
+            </div>
+            <p className="mb-1.5 mt-3 text-[10px] font-bold uppercase tracking-widest text-gray-400">Pick a style to start</p>
+            <StylePicker value={preset} onChange={pickStyle} compact />
+          </div>
         )}
 
         {open && (
@@ -147,7 +141,7 @@ export default function VisualizeEntry({ open, onOpenChange, ...studio }: Props)
               </button>
             </div>
             <div className="p-5">
-              <ConceptRenderings {...studio} onRenders={setRenders} />
+              <ConceptRenderings {...studio} onRenders={setRenders} presetStyle={preset} />
             </div>
           </div>
         )}

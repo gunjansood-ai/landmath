@@ -12,15 +12,64 @@
  *     setbacks or square footage, and the UI says so.
  */
 
-export const STYLE_IDS = ["nw_midcentury", "contemporary", "modern_farmhouse", "craftsman", "nw_traditional"] as const;
+export const STYLE_IDS = ["nw_midcentury", "contemporary", "transitional", "modern_farmhouse", "craftsman", "nw_traditional"] as const;
 export type StyleId = (typeof STYLE_IDS)[number];
 
 export const STYLE_LABELS: Record<StyleId, string> = {
   nw_midcentury: "Northwest mid-century modern",
   contemporary: "Contemporary",
+  transitional: "Transitional",
   modern_farmhouse: "Modern farmhouse",
   craftsman: "Craftsman",
   nw_traditional: "Northwest traditional",
+};
+
+/** Short names + one-liners for the style tiles. */
+export const STYLE_SHORT: Record<StyleId, { name: string; hint: string }> = {
+  nw_midcentury: { name: "Mid-century", hint: "Long, low, cedar and glass" },
+  contemporary: { name: "Contemporary", hint: "Clean boxes, flat roofs" },
+  transitional: { name: "Transitional", hint: "Gables with modern detail" },
+  modern_farmhouse: { name: "Farmhouse", hint: "White board-and-batten, steep gables" },
+  craftsman: { name: "Craftsman", hint: "Porch, tapered columns, wide eaves" },
+  nw_traditional: { name: "Traditional", hint: "Shingles, hipped roofs" },
+};
+
+/** Roofline — "auto" follows the style. */
+export const ROOF_IDS = ["auto", "flat", "shed", "gable", "hip"] as const;
+export type RoofId = (typeof ROOF_IDS)[number];
+export type RoofKind = Exclude<RoofId, "auto">;
+
+export const ROOF_LABELS: Record<RoofId, string> = {
+  auto: "Match the style",
+  flat: "Flat",
+  shed: "Low single slope",
+  gable: "Gabled",
+  hip: "Hipped",
+};
+
+const STYLE_ROOF: Record<StyleId, RoofKind> = {
+  nw_midcentury: "flat",
+  contemporary: "flat",
+  transitional: "gable",
+  modern_farmhouse: "gable",
+  craftsman: "gable",
+  nw_traditional: "hip",
+};
+
+/** The roof actually drawn/described: the pick, or the style's own. */
+export function effectiveRoof(p: Pick<DesignPicks, "style" | "roof">): RoofKind {
+  return p.roof && p.roof !== "auto" ? p.roof : STYLE_ROOF[p.style];
+}
+
+/** Character of the street elevation — "auto" leaves it to the style. */
+export const FRONT_IDS = ["auto", "symmetrical", "asymmetrical", "porch"] as const;
+export type FrontId = (typeof FRONT_IDS)[number];
+
+export const FRONT_LABELS: Record<FrontId, string> = {
+  auto: "Match the style",
+  symmetrical: "Symmetrical, formal",
+  asymmetrical: "Asymmetrical, offset volumes",
+  porch: "Covered front porch",
 };
 
 export type Compass = "N" | "E" | "S" | "W";
@@ -29,6 +78,10 @@ export type GarageDoors = "front" | "side_court" | "side_street";
 /** The handful of choices a person makes; everything else is derived. */
 export interface DesignPicks {
   style: StyleId;
+  /** Roofline; "auto" follows the style. */
+  roof: RoofId;
+  /** Character of the street elevation; "auto" follows the style. */
+  frontCharacter: FrontId;
   /** Storeys above ground: 1–3. */
   levels: 1 | 2 | 3;
   /** A lower level below the main floor (not counted in `levels`). */

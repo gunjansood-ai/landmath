@@ -15,6 +15,8 @@ import { computeSitePlan } from "./site-plan";
 import { getRenderStore, type RenderStore } from "./store";
 import {
   clamp,
+  FRONT_IDS,
+  ROOF_IDS,
   STYLE_IDS,
   VIEW_IDS,
   type DesignPicks,
@@ -56,6 +58,8 @@ export function coercePicks(raw: unknown): DesignPicks {
   if (garageDoors === "side_street" && !cornerLot) garageDoors = "side_court";
   return {
     style: oneOf(o.style, STYLE_IDS, "nw_midcentury") as StyleId,
+    roof: oneOf(o.roof, ROOF_IDS, "auto"),
+    frontCharacter: oneOf(o.frontCharacter, FRONT_IDS, "auto"),
     levels: oneOf(Number(o.levels), [1, 2, 3] as const, 2),
     basement: o.basement === true,
     targetSqft: Math.round(numIn(o.targetSqft, 600, 30_000, 3500)),

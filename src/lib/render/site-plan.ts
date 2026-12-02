@@ -12,6 +12,7 @@
 
 import {
   clamp,
+  effectiveRoof,
   type Camera,
   type Compass,
   type DesignPicks,
@@ -23,7 +24,8 @@ import {
 const BAY_W = 12; // ft of garage width per car
 const GARAGE_D = 23; // ft garage depth
 const FLOOR_TO_FLOOR = 10.5;
-const ROOF_ALLOWANCE = 2;
+/** Height a roof adds above the top floor's ceiling line, ft. */
+const ROOF_ALLOWANCE = { flat: 2, shed: 3.5, gable: 7, hip: 6 } as const;
 /** Share of the envelope a real footprint can use once it has corners and offsets. */
 const ENVELOPE_USE = 0.92;
 /** Stay a little under the coverage cap — eaves and porches usually count. */
@@ -157,7 +159,8 @@ export function computeSitePlan(
   const upperFloorSqft = picks.levels > 1 ? upperW * house.h : 0;
   const basementSqft = picks.basement ? mainFinished * BASEMENT_SHARE : 0;
   const totalSqft = Math.round(mainFinished + upperFloorSqft * (picks.levels - 1) + basementSqft);
-  const naturalHeight = picks.levels * FLOOR_TO_FLOOR + ROOF_ALLOWANCE;
+  const roof = effectiveRoof(picks);
+  const naturalHeight = picks.levels * FLOOR_TO_FLOOR + ROOF_ALLOWANCE[roof];
   const heightFt = r1(Math.min(naturalHeight, sb.maxHeightFt ?? naturalHeight));
 
   if (totalSqft < picks.targetSqft * 0.95) {
@@ -171,7 +174,9 @@ export function computeSitePlan(
   }
   if (sb.maxHeightFt && naturalHeight > sb.maxHeightFt + 0.5) {
     warnings.push(
-      `${picks.levels} levels normally need about ${Math.round(naturalHeight)} ft; the height limit is ${sb.maxHeightFt} ft, so the roof must be flat or very low and ceilings tight.`,
+      roof === "gable" || roof === "hip"
+        ? `${picks.levels} level${picks.levels > 1 ? "s" : ""} with a ${roof === "gable" ? "gabled" : "hipped"} roof normally need about ${Math.round(naturalHeight)} ft; the height limit is ${sb.maxHeightFt} ft, so the pitch must be shallow — or choose a flat or low-slope roof.`
+        : `${picks.levels} levels normally need about ${Math.round(naturalHeight)} ft; the height limit is ${sb.maxHeightFt} ft, so the roof must be flat or very low and ceilings tight.`,
     );
   }
   if (picks.garageBays > 0 && picks.garageDoors === "front" && garage && garage.w < picks.garageBays * BAY_W - 1) {

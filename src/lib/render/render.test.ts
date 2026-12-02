@@ -94,6 +94,10 @@ async function main() {
 
     const tall = computeSitePlan(coercePicks({ levels: 3, targetSqft: 4000, frontageFt: 80, depthFt: 120 }), { ...SB_7611, sideFt: 5, upperSideFt: null });
     assert(tall.program.heightFt === 25 && tall.warnings.some((w) => /height limit/.test(w)), "three levels under a 25 ft limit → capped with a warning");
+    const gabled = computeSitePlan(coercePicks({ style: "modern_farmhouse", levels: 2, targetSqft: 3000, frontageFt: 80, depthFt: 120 }), SB_7611);
+    assert(gabled.program.heightFt === 25 && gabled.warnings.some((w) => /gabled roof normally need about 28 ft/.test(w) && /pitch must be shallow/.test(w)), "gabled roof under a 25 ft limit → capped, with a 'shallow pitch' warning");
+    const flatSame = computeSitePlan(coercePicks({ style: "modern_farmhouse", roof: "flat", levels: 2, targetSqft: 3000, frontageFt: 80, depthFt: 120 }), SB_7611);
+    assert(flatSame.program.heightFt === 23 && !flatSame.warnings.some((w) => /height limit/.test(w)), "…switching the roofline to flat clears it");
     const mismatch = computeSitePlan(coercePicks({ frontageFt: 50, depthFt: 100 }), SB_7611, { lotSqft: 9600 });
     assert(mismatch.warnings.some((w) => /check the lot dimensions/.test(w)), "frontage × depth far from the recorded lot area → warning");
     const none = computeSitePlan(coercePicks({ frontageFt: 30, depthFt: 60 }), SB_7611);
@@ -130,6 +134,20 @@ async function main() {
     const noGarage = buildBrief("front", coercePicks({ garageBays: 0 }), computeSitePlan(coercePicks({ garageBays: 0 }), SB_7611), { hasPlanImage: false, hasReferenceRender: false });
     assert(/There is no garage/.test(noGarage) && !/REFERENCE IMAGE/.test(noGarage), "no garage / no references handled");
     assert(b.length < 6000, `brief is compact (${b.length} chars)`);
+
+    // Style, roofline and elevation picks change the brief.
+    const farm = coercePicks({ ...PICKS_7611, style: "modern_farmhouse" });
+    const farmBrief = buildBrief("front", farm, computeSitePlan(farm, { ...SB_7611, maxHeightFt: 35 }), { hasPlanImage: true, hasReferenceRender: false });
+    assert(/Modern farmhouse/.test(farmBrief) && /steep gabled roofs/.test(farmBrief) && /NOT a flat-roofed box/.test(farmBrief), "farmhouse → gables, and explicitly not a box");
+    assert(!/long and low/.test(farmBrief), "…and the 'long and low' wording is dropped for pitched roofs");
+    const hipOverride = coercePicks({ ...PICKS_7611, style: "contemporary", roof: "hip", frontCharacter: "porch" });
+    const hipBrief = buildBrief("front", hipOverride, computeSitePlan(hipOverride, SB_7611), { hasPlanImage: true, hasReferenceRender: false });
+    assert(/hipped roofs with even eaves/.test(hipBrief) && !/slim parapet/.test(hipBrief), "a picked roofline replaces the style's own roof");
+    assert(/deep covered front porch/.test(hipBrief), "street-elevation pick is written into the brief");
+    const autoBrief = buildBrief("front", coercePicks({ ...PICKS_7611, style: "transitional" }), computeSitePlan(coercePicks({ ...PICKS_7611, style: "transitional" }), SB_7611), { hasPlanImage: true, hasReferenceRender: false });
+    assert(/Transitional Northwest/.test(autoBrief) && !/symmetrical|asymmetrical|covered front porch runs/.test(autoBrief), "auto elevation adds nothing; new Transitional style is described");
+    const described = buildBrief("front", coercePicks({ ...PICKS_7611, notes: "warm stone at the entry" }), computeSitePlan(PICKS_7611, SB_7611), { hasPlanImage: true, hasReferenceRender: false });
+    assert(/OWNER'S OWN DESCRIPTION/.test(described) && /warm stone at the entry/.test(described), "the owner's own description is included, below the rules");
     assert(viewsFor(PICKS_7920).includes("side_street") && !viewsFor(PICKS_7611).includes("side_street"), "side-street view only on corner lots");
   }
 
@@ -138,6 +156,8 @@ async function main() {
     const p = coercePicks({ style: "castle", levels: 9, targetSqft: 1e9, garageBays: 7, garageDoors: "side_street", cornerLot: false, notes: "x\n".repeat(400), frontStreetName: "A".repeat(200) });
     assert(p.style === "nw_midcentury" && p.levels === 2 && p.targetSqft === 30000 && p.garageBays === 2, "unknown / out-of-range picks fall back to safe values");
     assert(p.garageDoors === "side_court", "side-street garage doors need a corner lot");
+    assert(p.roof === "auto" && p.frontCharacter === "auto" && coercePicks({ roof: "dome", frontCharacter: "x" }).roof === "auto", "roofline and elevation default to auto; unknown values rejected");
+    assert(designHash(coercePicks({ roof: "hip" }), SB_7611) !== designHash(coercePicks({ roof: "gable" }), SB_7611), "changing the roofline is a new design (no stale reference image)");
     assert(p.notes.length <= 300 && !p.notes.includes("\n") && p.frontStreetName.length === 60, "free text is single-line and bounded");
     assert(coerceSetbacks({ frontFt: 25, rearFt: 25 }) === null && coerceSetbacks({ frontFt: "x", rearFt: 1, sideFt: 1 }) === null, "missing or non-numeric setbacks are rejected");
     assert(coerceSetbacks({ frontFt: 26, rearFt: 26, sideFt: 15 })?.streetSideFt === 26, "no street-side setback → second front");
