@@ -346,15 +346,25 @@ export function databaseUrl(): string | undefined {
   return process.env.DATABASE_URL || process.env.POSTGRES_URL || undefined;
 }
 
+let sqlSingleton: Sql | null | undefined;
+
+/** A query function for the app's Postgres database, or null when none is configured. */
+export async function getSql(): Promise<Sql | null> {
+  if (sqlSingleton !== undefined) return sqlSingleton;
+  const url = databaseUrl();
+  if (!url) return (sqlSingleton = null);
+  const { neon } = await import("@neondatabase/serverless");
+  const client = neon(url);
+  sqlSingleton = async (text, params = []) =>
+    (await client.query(text, params)) as Array<Record<string, unknown>>;
+  return sqlSingleton;
+}
+
 /** The store for this process: Postgres when configured, otherwise a local file. */
 export async function getStore(): Promise<ResearchStore> {
   if (singleton) return singleton;
-  const url = databaseUrl();
-  if (url) {
-    const { neon } = await import("@neondatabase/serverless");
-    const client = neon(url);
-    const sql: Sql = async (text, params = []) =>
-      (await client.query(text, params)) as Array<Record<string, unknown>>;
+  const sql = await getSql();
+  if (sql) {
     singleton = new PostgresStore(sql);
   } else {
     const fs = await import("node:fs");

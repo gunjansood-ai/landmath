@@ -36,6 +36,7 @@ import DownloadReportButton from "@/components/DownloadReportButton";
 import FeasibilityReasoningModal from "@/components/FeasibilityReasoningModal";
 import ScenarioBoard from "@/components/ScenarioBoard";
 import ZoningRulesCard from "@/components/ZoningRulesCard";
+import ConceptRenderings from "@/components/ConceptRenderings";
 import type { OptimizerOverrides, ScenarioResult } from "@/lib/optimizer";
 import { loadProperty, geoFromAddress } from "@/lib/load-property";
 import { buildShareUrl, decodeShare, SHARE_PARAM, type SharePayload } from "@/lib/share-link";
@@ -1839,6 +1840,22 @@ export default function PropertyAnalysis() {
                 county={property.county}
                 zoningCode={property.zoningCode}
                 lotSizeSqft={property.lotSizeSqft}
+              />
+            </Accordion>
+          )}
+
+          {/* Concept renderings — to-scale plan + image-model views of a house that fits */}
+          {property.state && (property.city || property.county) && (
+            <Accordion label="Concept renderings">
+              <ConceptRenderings
+                propertyKey={planKeyFor(property)}
+                address={property.address}
+                city={property.city}
+                state={property.state}
+                county={property.county}
+                zoningCode={property.zoningCode}
+                lotSizeSqft={property.lotSizeSqft}
+                suggestedSqft={optimizerBest && optimizerBest.lots === 1 && optimizerBest.totalUnits === 1 ? optimizerBest.totalBuildSqft : undefined}
               />
             </Accordion>
           )}
