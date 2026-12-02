@@ -48,3 +48,6 @@ ios/App/build/
 ios/App/Pods/
 ios/DerivedData/
 ios/App/output/
+
+# local zoning research cache (dev only — production uses Postgres)
+.research-cache/

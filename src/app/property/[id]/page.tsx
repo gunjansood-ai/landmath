@@ -35,6 +35,7 @@ import LenderReport from "@/components/LenderReport";
 import DownloadReportButton from "@/components/DownloadReportButton";
 import FeasibilityReasoningModal from "@/components/FeasibilityReasoningModal";
 import ScenarioBoard from "@/components/ScenarioBoard";
+import ZoningRulesCard from "@/components/ZoningRulesCard";
 import type { OptimizerOverrides, ScenarioResult } from "@/lib/optimizer";
 import { loadProperty, geoFromAddress } from "@/lib/load-property";
 import { buildShareUrl, decodeShare, SHARE_PARAM, type SharePayload } from "@/lib/share-link";
@@ -1827,6 +1828,20 @@ export default function PropertyAnalysis() {
         {/* ── Research — neighborhood, comps, permits ──────────────────────── */}
         <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mt-6 mb-2 px-1">Research</p>
         <div className="space-y-3">
+
+          {/* Zoning rules — researched live from the city's code, cached for everyone */}
+          {property.state && (property.city || property.county) && (
+            <Accordion label="Zoning rules & setbacks">
+              <ZoningRulesCard
+                address={property.address}
+                city={property.city}
+                state={property.state}
+                county={property.county}
+                zoningCode={property.zoningCode}
+                lotSizeSqft={property.lotSizeSqft}
+              />
+            </Accordion>
+          )}
 
           {/* Neighborhood Context */}
           {property.neighborhood && (
