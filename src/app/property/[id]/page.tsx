@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import React from "react";
-import { useRouter } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Building2,
@@ -25,6 +25,9 @@ import {
   Star,
   RefreshCw,
   Pencil,
+  Check,
+  Loader2,
+  Users,
 } from "lucide-react";
 import Navigation from "@/components/Navigation";
 import PermitRadar from "@/components/PermitRadar";
@@ -33,6 +36,8 @@ import DownloadReportButton from "@/components/DownloadReportButton";
 import FeasibilityReasoningModal from "@/components/FeasibilityReasoningModal";
 import ScenarioBoard from "@/components/ScenarioBoard";
 import type { OptimizerOverrides, ScenarioResult } from "@/lib/optimizer";
+import { loadProperty, geoFromAddress } from "@/lib/load-property";
+import { buildShareUrl, decodeShare, SHARE_PARAM, type SharePayload } from "@/lib/share-link";
 import {
   useStore,
   Strategy,
@@ -45,6 +50,9 @@ import {
   MFExitType,
   DEFAULT_TOWNHOME_INPUTS,
   DEFAULT_MF_INPUTS,
+  planKeyFor,
+  type PlanState,
+  type Settings,
 } from "@/store/useStore";
 import {
   analyzeAllStrategies,
@@ -1121,30 +1129,39 @@ function Accordion({ label, defaultOpen = false, children }: { label: string; de
 
 const tierLabels: QualityTier[] = ["standard", "premium", "luxury", "ultra_luxury"];
 
+/** Financing defaults for a fresh analysis (hard-money construction loan:
+ *  80% LTC @ 10%, 2 pts — the common WA spec / split / SFR pattern). */
+function defaultFinancingFor(settings: Settings): FinancingConfig {
+  return {
+    type: settings.defaultFinancingType,
+    downPaymentPct: settings.defaultDownPaymentPct,
+    interestRate: settings.defaultInterestRate,
+    loanTermYears: 30,
+    points: 0,
+    constructionFinancing: "hard_money",
+    constructionLtcPct: 0.80,
+    constructionRate: 10,
+    constructionPoints: 2,
+    incomeTaxRatePct: settings.incomeTaxRatePct ?? 37,
+  };
+}
+
 export default function PropertyAnalysis() {
   const router = useRouter();
+  const routeParams = useParams<{ id: string }>();
+  const isSharedRoute = routeParams?.id === "shared";
   const property = useStore((s) => s.currentProperty);
   const settings = useStore((s) => s.settings);
+  const setCurrentProperty = useStore((s) => s.setCurrentProperty);
+  const savePlan = useStore((s) => s.savePlan);
+  const savedPlans = useStore((s) => s.plans);
   const saveAnalysis = useStore((s) => s.saveAnalysis);
   const setCurrentAnalyses = useStore((s) => s.setCurrentAnalyses);
   const setRecommendedStrategy = useStore((s) => s.setRecommendedStrategy);
 
   const [qualityTier, setQualityTier] = useState<QualityTier>(settings.defaultQualityTier);
   const [costPerSqft, setCostPerSqft] = useState(settings.customCostPerSqft[settings.defaultQualityTier]);
-  const [financing, setFinancing] = useState<FinancingConfig>({
-    type: settings.defaultFinancingType,
-    downPaymentPct: settings.defaultDownPaymentPct,
-    interestRate: settings.defaultInterestRate,
-    loanTermYears: 30,
-    points: 0,
-    // Construction financing defaults: hard money (80% LTC @ 10%, 2 pts).
-    // Most common pattern for WA spec / split / SFR builds.
-    constructionFinancing: "hard_money",
-    constructionLtcPct: 0.80,
-    constructionRate: 10,
-    constructionPoints: 2,
-    incomeTaxRatePct: settings.incomeTaxRatePct ?? 37,
-  });
+  const [financing, setFinancing] = useState<FinancingConfig>(() => defaultFinancingFor(settings));
   const [listPriceOverride, setListPriceOverride] = useState<number | undefined>(undefined);
   const [hoaOverride, setHoaOverride] = useState<number | undefined>(undefined);
   const [strategyOverrides, setStrategyOverrides] = useState<Partial<Record<Strategy, StrategyOverrides>>>({});
@@ -1154,6 +1171,74 @@ export default function PropertyAnalysis() {
   // Quick-tweak pins from the ScenarioBoard (sell $/sqft, build sqft).
   const [quickPins, setQuickPins] = useState<OptimizerOverrides | null>(null);
   const [showComps, setShowComps] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
+
+  // ── Shared link ───────────────────────────────────────────────────────────
+  // /property/shared?s=<payload> carries the address + the sender's plan. A
+  // recipient has no local copy of the property, so rebuild it from the link.
+  const [shared, setShared] = useState<SharePayload | null>(null);
+  const [linkChecked, setLinkChecked] = useState(false);
+  const [sharedError, setSharedError] = useState<string | null>(null);
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get(SHARE_PARAM);
+    const payload = decodeShare(raw);
+    setShared(payload);
+    setLinkChecked(true);
+    if (!payload) {
+      if (raw || isSharedRoute) setSharedError("This share link is incomplete or damaged. Ask the sender to share it again.");
+      return;
+    }
+    const local = useStore.getState().currentProperty;
+    if (local && planKeyFor(local) === planKeyFor(payload.loc)) return; // already on this device
+    let cancelled = false;
+    loadProperty(geoFromAddress(payload.loc), payload.loc.address)
+      .then((result) => {
+        if (cancelled) return;
+        if (result.ok) setCurrentProperty(result.property);
+        else setSharedError(result.message);
+      })
+      .catch(() => {
+        if (!cancelled) setSharedError("Couldn't load this property right now. Check your connection and reload.");
+      });
+    return () => { cancelled = true; };
+  }, [isSharedRoute, setCurrentProperty]);
+  // True while a shared link's property is still being rebuilt (or the store
+  // still holds some OTHER address from an earlier session).
+  const sharedPending =
+    (isSharedRoute && !linkChecked) ||
+    (shared != null && (!property || planKeyFor(property) !== planKeyFor(shared.loc)));
+
+  // ── Per-address plan memory ───────────────────────────────────────────────
+  // The plan (which scenario is "mine") and every override are remembered by
+  // ADDRESS, so they come back whenever this address is opened again — from a
+  // new search, Recents, or a shared link (whose plan takes precedence).
+  const planKey = property ? planKeyFor(property) : null;
+  const [planReadyKey, setPlanReadyKey] = useState<string | null>(null);
+  const [planId, setPlanId] = useState<string | null>(null);
+  const [boardSeed, setBoardSeed] = useState<{ planId: string | null; overrides: OptimizerOverrides }>({ planId: null, overrides: {} });
+  const planBaseline = useRef<string | null>(null);
+  useEffect(() => {
+    if (!planKey || !linkChecked || sharedPending || planReadyKey === planKey) return;
+    const fromLink = shared && planKeyFor(shared.loc) === planKey ? shared.plan : null;
+    const plan: PlanState = fromLink ?? useStore.getState().plans[planKey] ?? {};
+    const tier = plan.qualityTier ?? settings.defaultQualityTier;
+    const pins: OptimizerOverrides = {
+      sellPricePerSqft: plan.sellPricePerSqft,
+      sfrBuildSqft: plan.sfrBuildSqft,
+      timelineMonths: plan.timelineMonths,
+    };
+    setQualityTier(tier);
+    setCostPerSqft(plan.costPerSqft ?? settings.customCostPerSqft[tier]);
+    setFinancing(plan.financing ?? defaultFinancingFor(settings));
+    setListPriceOverride(plan.listPriceOverride);
+    setHoaOverride(plan.hoaOverride);
+    setPlanId(plan.planId ?? null);
+    setQuickPins(pins);
+    setBoardSeed({ planId: plan.planId ?? null, overrides: pins });
+    planBaseline.current = null; // first snapshot after hydrate becomes the baseline
+    setPlanReadyKey(planKey);
+  }, [planKey, linkChecked, sharedPending, planReadyKey, shared, settings]);
+  const planReady = planKey != null && planReadyKey === planKey;
 
   // New strategy inputs — seed MF rents from ZIP table immediately so the form
   // is never blank, then override with APIllow data when it loads.
@@ -1188,6 +1273,33 @@ export default function PropertyAnalysis() {
       ...(hoaChanged ? { hoaMonthly: hoaOverride!, hoaKnown: true } : {}),
     };
   }, [property, listPriceOverride, hoaOverride]);
+
+  // Only NON-default choices are stored — untouched fields keep following Settings.
+  const currentPlan: PlanState = useMemo(() => {
+    const p: PlanState = {};
+    if (planId) p.planId = planId;
+    if (quickPins?.sellPricePerSqft) p.sellPricePerSqft = quickPins.sellPricePerSqft;
+    if (quickPins?.sfrBuildSqft) p.sfrBuildSqft = quickPins.sfrBuildSqft;
+    if (quickPins?.timelineMonths) p.timelineMonths = quickPins.timelineMonths;
+    if (qualityTier !== settings.defaultQualityTier) p.qualityTier = qualityTier;
+    if (costPerSqft !== settings.customCostPerSqft[qualityTier]) p.costPerSqft = costPerSqft;
+    if (JSON.stringify(financing) !== JSON.stringify(defaultFinancingFor(settings))) p.financing = financing;
+    if (property && listPriceOverride !== undefined && listPriceOverride !== property.listingPrice) p.listPriceOverride = listPriceOverride;
+    if (property && hoaOverride !== undefined && hoaOverride !== property.hoaMonthly) p.hoaOverride = hoaOverride;
+    return p;
+  }, [planId, quickPins, qualityTier, costPerSqft, financing, listPriceOverride, hoaOverride, property, settings]);
+
+  // Autosave on every real change. The snapshot taken right after hydrate is
+  // the baseline, so merely OPENING an address (or someone's shared link)
+  // never writes — only the user's own edits do.
+  useEffect(() => {
+    if (!planReady || !planKey || !property) return;
+    const snap = JSON.stringify(currentPlan);
+    if (planBaseline.current === null) { planBaseline.current = snap; return; }
+    if (snap === planBaseline.current) return;
+    planBaseline.current = snap;
+    savePlan(planKey, property.address, currentPlan);
+  }, [currentPlan, planReady, planKey, property, savePlan]);
 
   // Core 4 strategies
   //
@@ -1333,6 +1445,35 @@ export default function PropertyAnalysis() {
     return `https://www.redfin.com/city/${city}-${property.state.toUpperCase()}/filter/sort=lo-days,property-type=house,status=sold-3mo`;
   };
 
+  if (sharedError || sharedPending) {
+    return (
+      <div className="min-h-screen flex flex-col">
+        <Navigation />
+        <div className="flex-1 flex items-center justify-center px-6">
+          <div className="text-center max-w-sm">
+            {sharedError ? (
+              <>
+                <AlertTriangle size={28} className="mx-auto text-amber-500 mb-3" />
+                <p className="text-sm text-gray-700 dark:text-gray-300 mb-4">{sharedError}</p>
+                <button onClick={() => router.push("/")} className="px-4 py-2 bg-green-600 text-white rounded-lg text-sm">
+                  Go to Search
+                </button>
+              </>
+            ) : (
+              <>
+                <Loader2 size={28} className="mx-auto text-emerald-600 animate-spin mb-3" />
+                <p className="text-sm font-semibold text-gray-900 dark:text-white">
+                  {shared ? `Loading ${shared.loc.address}…` : "Opening shared analysis…"}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">Pulling parcel, zoning and comps for the shared plan.</p>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!property) {
     return (
       <div className="min-h-screen flex flex-col">
@@ -1366,11 +1507,25 @@ export default function PropertyAnalysis() {
       if (!best) return;
       text = `LandMath Analysis: ${property.address}\n\nRecommended: ${STRATEGIES[recommended].label}\nProfit: ${formatCurrency(best.profit)}\nROI: ${formatPercent(best.roi)}\nTimeline: ${best.timelineMonths} months\n\n${best.recommendation}`;
     }
-    if (navigator.share) {
-      await navigator.share({ title: `LandMath: ${property.address}`, text });
-    } else {
-      await navigator.clipboard.writeText(text);
-      alert("Report copied to clipboard!");
+    // The link rebuilds THIS view for the recipient: same address, same plan,
+    // same overrides. The ask price is always pinned so both sides underwrite
+    // the same number; `ref` lets their page flag any drift in live data.
+    const url = buildShareUrl(
+      property,
+      { ...currentPlan, listPriceOverride: effectiveProperty?.listingPrice ?? property.listingPrice },
+      window.location.origin,
+      optimizerBest ? { label: optimizerBest.label, profit: optimizerBest.financials.profit } : undefined,
+    );
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: `LandMath: ${property.address}`, text, ...(url ? { url } : {}) });
+      } else {
+        await navigator.clipboard.writeText(url ? `${text}\n\n${url}` : text);
+        setShareCopied(true);
+        setTimeout(() => setShareCopied(false), 2500);
+      }
+    } catch {
+      // Share sheet dismissed — nothing to do.
     }
   };
 
@@ -1589,7 +1744,8 @@ export default function PropertyAnalysis() {
           <div className="flex items-center gap-2">
             <DownloadReportButton address={property.address} />
             <button onClick={handleShare} className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50">
-              <Share2 size={14} /> <span className="hidden sm:inline">Share</span>
+              {shareCopied ? <Check size={14} className="text-emerald-600" /> : <Share2 size={14} />}
+              <span className="hidden sm:inline">{shareCopied ? "Link copied" : "Share"}</span>
             </button>
           </div>
         </div>
@@ -1633,9 +1789,28 @@ export default function PropertyAnalysis() {
           </div>
         )}
 
+        {/* Shared-view banner: whose numbers these are, and any drift since. */}
+        {shared && planKey === planKeyFor(shared.loc) && (
+          <div className="mb-5 bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800/40 rounded-2xl p-4 flex items-start gap-3">
+            <Users size={16} className="text-indigo-600 flex-shrink-0 mt-0.5" />
+            <p className="text-xs text-indigo-900 dark:text-indigo-200 leading-relaxed">
+              <strong>Shared analysis.</strong> This opens with the sender&apos;s plan, ask price and assumptions. Anything you change stays on your device.
+              {shared.ref && optimizerBest && optimizerBest.id === (shared.plan.planId ?? optimizerBest.id) &&
+                Math.abs(optimizerBest.financials.profit - shared.ref.profit) > Math.max(1000, Math.abs(shared.ref.profit) * 0.01) && (
+                <> When it was shared, this plan showed {formatCurrency(shared.ref.profit)}; today&apos;s parcel and comp data gives {formatCurrency(optimizerBest.financials.profit)}.</>
+              )}
+            </p>
+          </div>
+        )}
+
         {/* ── Scenario Optimizer — verdict-first best play ──────────────────── */}
-        {effectiveProperty && (
+        {effectiveProperty && planReady && (
           <ScenarioBoard
+            key={planReadyKey}
+            initialPlanId={boardSeed.planId}
+            initialOverrides={boardSeed.overrides}
+            onPlanIdChange={setPlanId}
+            planSaved={planKey != null && !!savedPlans[planKey]?.planId}
             property={effectiveProperty}
             tier={qualityTier}
             costPerSqft={costPerSqft}

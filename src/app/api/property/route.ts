@@ -1,3 +1,4 @@
+import { fetchNeighborhoodContext } from "@/lib/neighborhood-context";
 import { NextRequest, NextResponse } from "next/server";
 import {
   ADAPTIVE_RADII_M,
@@ -672,6 +673,13 @@ async function buildNeighborhood(
   const typology = computeTypologyDistribution(parcelSamples);
   const topSales = salesRaw.slice(0, 20);
 
+  // Fixed-ring built context (¼ mi + 1 mi housing mix, ADU permit precedent).
+  // Runs alongside the APIllow comp fetch below; drives the optimizer's
+  // neighborhood-fit gate so legal-but-out-of-character products don't win.
+  const contextPromise = isKingCounty
+    ? fetchNeighborhoodContext(lat, lng, subjectCity)
+    : Promise.resolve(undefined);
+
   // 3. APIllow comps — primary source of $/sqft data (has real sqft + yearBuilt).
   //    KC Assessor HTML can't be scraped; KC layer 3 sales lack sqft. APIllow it is.
   const apiillowResult = await fetchApiillowSoldComps(lat, lng, subjectCity, subjectState);
@@ -853,6 +861,7 @@ async function buildNeighborhood(
     isSparse: parcelSamples.length < MIN_PARCELS_FOR_TYPOLOGY,
     sourceCity: subjectCity,
     compDiagnostic: diagnostic,
+    context: await contextPromise,
   };
 }
 

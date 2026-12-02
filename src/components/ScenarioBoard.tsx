@@ -14,6 +14,7 @@ import {
   Trophy, ChevronDown, ChevronUp, Scale, TrendingUp, Clock,
   AlertTriangle, ExternalLink, Layers, Home, Building2, Hammer,
   CircleDollarSign, KeyRound, SlidersHorizontal, HelpCircle, ArrowUpToLine, Undo2,
+  MapPin, BookmarkCheck,
 } from "lucide-react";
 import type { PropertyData, QualityTier, FinancingConfig } from "@/store/useStore";
 import { formatCurrency, getDefaultSellPricePerSqft } from "@/lib/calculations";
@@ -24,6 +25,7 @@ import {
   type ScenarioResult,
   type ScenarioExit,
   type ScenarioForm,
+  type FitLevel,
 } from "@/lib/optimizer";
 
 const FORM_ICON: Record<ScenarioForm, typeof Home> = {
@@ -46,6 +48,32 @@ function ConfidencePill({ s }: { s: ScenarioResult }) {
   return (
     <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${cls}`}>
       {s.confidenceLabel} {s.confidence}
+    </span>
+  );
+}
+
+const FIT_LABEL: Record<FitLevel, string> = {
+  common: "Fits the area",
+  present: "Some nearby",
+  rare: "Rare nearby",
+  absent: "None nearby",
+  unverified: "Unproven nearby",
+};
+
+/** Neighborhood-fit pill: does anything like this exist around the lot? */
+function FitPill({ s }: { s: ScenarioResult }) {
+  const level = s.fit.level;
+  const cls =
+    level === "common" || level === "present"
+      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+      : level === "rare"
+      ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+      : level === "absent"
+      ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
+      : "bg-gray-100 text-gray-600 dark:bg-slate-700 dark:text-gray-300";
+  return (
+    <span title={s.fit.summary} className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${cls}`}>
+      <MapPin size={9} /> {FIT_LABEL[level]}
     </span>
   );
 }
@@ -226,11 +254,26 @@ function ScenarioDetail({ s }: { s: ScenarioResult }) {
         )}
       </div>
 
+      <div className="mt-3 rounded-xl bg-gray-50 dark:bg-slate-700/40 px-3 py-2">
+        <p className="text-[9px] font-bold uppercase tracking-widest text-gray-400 pb-0.5 flex items-center gap-1">
+          <MapPin size={9} /> Neighborhood fit · {FIT_LABEL[s.fit.level]}
+        </p>
+        <p className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-300">{s.fit.summary}</p>
+        {(s.fit.quarterMile != null || s.fit.oneMile != null) && (
+          <p className="text-[10px] text-gray-400 mt-0.5">
+            {cap(s.fit.product)}:
+            {s.fit.quarterMile != null && <> {s.fit.quarterMile.toLocaleString()} within ¼ mi</>}
+            {s.fit.quarterMile != null && s.fit.oneMile != null && " ·"}
+            {s.fit.oneMile != null && <> {s.fit.oneMile.toLocaleString()} within 1 mi</>}
+          </p>
+        )}
+      </div>
+
       <div className="mt-3 space-y-1.5">
-        {s.why.map((w, i) => (
+        {s.why.filter((w) => w !== s.fit.summary).map((w, i) => (
           <p key={i} className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-400">• {w}</p>
         ))}
-        {s.notes.map((n, i) => (
+        {s.notes.filter((n) => n !== s.fit.summary).map((n, i) => (
           <p key={`n${i}`} className="text-[11px] leading-relaxed text-orange-700 dark:text-orange-400 flex gap-1.5">
             <AlertTriangle size={11} className="flex-shrink-0 mt-0.5" /> <span>{n}</span>
           </p>
@@ -249,6 +292,10 @@ function ScenarioDetail({ s }: { s: ScenarioResult }) {
       )}
     </div>
   );
+}
+
+function cap(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function ScenarioCard({
@@ -284,6 +331,7 @@ function ScenarioCard({
               )}
               <ConfidencePill s={s} />
               <FeasBadge s={s} />
+              <FitPill s={s} />
               <span className="text-[10px] text-gray-400">{f.timelineMonths} mo</span>
             </div>
           </div>
@@ -356,7 +404,7 @@ function TweakField({
 export default function ScenarioBoard({
   property, tier, costPerSqft, financing,
   onCostPerSqftChange, onFinancingChange, onBestChange, onOverridesChange,
-  moreAssumptions,
+  moreAssumptions, initialPlanId, initialOverrides, onPlanIdChange, planSaved,
 }: {
   property: PropertyData;
   tier: QualityTier;
@@ -371,6 +419,14 @@ export default function ScenarioBoard({
   /** Less-used inputs (quality tier, loan types, points, LTC, HOA, tax)
    *  rendered behind "More assumptions" inside the same panel. */
   moreAssumptions?: React.ReactNode;
+  /** Remembered plan for this address — seeds the board's state on mount.
+   *  (Remount with a new `key` to re-seed.) */
+  initialPlanId?: string | null;
+  initialOverrides?: OptimizerOverrides;
+  /** Fires when the user marks / unmarks a scenario as their plan. */
+  onPlanIdChange?: (id: string | null) => void;
+  /** True once the page has stored this plan for the address. */
+  planSaved?: boolean;
 }) {
   const [exitFilter, setExitFilter] = useState<"all" | ScenarioExit>("all");
   const [showLongShots, setShowLongShots] = useState(false);
@@ -379,9 +435,9 @@ export default function ScenarioBoard({
   const [tweaksOpen, setTweaksOpen] = useState(true); // prominent, open by default
   const [moreOpen, setMoreOpen] = useState(false);
   // User-pinned assumptions (quick-tweak bar)
-  const [sellPpsfOverride, setSellPpsfOverride] = useState<number | undefined>(undefined);
-  const [buildSqftOverride, setBuildSqftOverride] = useState<number | undefined>(undefined);
-  const [timelineOverride, setTimelineOverride] = useState<number | undefined>(undefined);
+  const [sellPpsfOverride, setSellPpsfOverride] = useState<number | undefined>(initialOverrides?.sellPricePerSqft);
+  const [buildSqftOverride, setBuildSqftOverride] = useState<number | undefined>(initialOverrides?.sfrBuildSqft);
+  const [timelineOverride, setTimelineOverride] = useState<number | undefined>(initialOverrides?.timelineMonths);
 
   const defaultPpsf = useMemo(
     () => getDefaultSellPricePerSqft(property, tier, "fresh_build").value,
@@ -404,20 +460,20 @@ export default function ScenarioBoard({
 
   // User-promoted scenario: LandMath still sorts by its recommendation, but
   // the user can pin the plan THEY intend to execute into the hero spot.
-  const [promotedId, setPromotedId] = useState<string | null>(null);
-  const allScenarios = useMemo(
-    () => report.scenarios.concat(report.longShots),
-    [report],
-  );
+  const [promotedId, setPromotedId] = useState<string | null>(initialPlanId ?? null);
+  // Look the plan up in the FULL evaluated set — a remembered plan must be
+  // found even when re-pricing drops it out of the visible top lists.
   const promoted = useMemo(
-    () => (promotedId ? allScenarios.find((s) => s.id === promotedId) ?? null : null),
-    [promotedId, allScenarios],
+    () => (promotedId ? report.all.find((s) => s.id === promotedId) ?? null : null),
+    [promotedId, report],
   );
-  const { best } = report;
-  // The hero = the user's pick when set (ids are stable across re-pricing,
+  const { best, passedOver } = report;
+  // The hero = the user's plan when set (ids are stable across re-pricing,
   // so it survives quick-tweak changes), else LandMath's recommendation.
   const hero = promoted ?? best;
-  const heroIsUserPick = promoted != null && promoted.id !== best?.id;
+  const heroIsUserPick = promoted != null;
+  const planMatchesPick = promoted != null && promoted.id === best?.id;
+  useEffect(() => { onPlanIdChange?.(promotedId); }, [promotedId, onPlanIdChange]);
 
   // Surface the hero (what the user is actually planning) to the page —
   // the share flow describes THIS scenario.
@@ -462,19 +518,35 @@ export default function ScenarioBoard({
                 <p className="text-[10px] font-bold uppercase tracking-widest text-white/80">
                   {heroIsUserPick ? "Your plan" : "Best play for this land"}
                 </p>
+                {heroIsUserPick && planSaved && (
+                  <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold text-white/80 bg-white/15 px-1.5 py-0.5 rounded-full">
+                    <BookmarkCheck size={9} /> Saved for this address
+                  </span>
+                )}
               </div>
-              {heroIsUserPick && (
+              {heroIsUserPick ? (
                 <button
                   onClick={() => setPromotedId(null)}
                   className="inline-flex items-center gap-1 text-[10px] font-semibold text-white/85 hover:text-white bg-white/15 px-2 py-1 rounded-full"
                 >
-                  <Undo2 size={10} /> Back to LandMath&apos;s pick
+                  <Undo2 size={10} /> {planMatchesPick ? "Unpin plan" : "Back to LandMath\u2019s pick"}
+                </button>
+              ) : (
+                <button
+                  onClick={() => setPromotedId(hero.id)}
+                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-white/90 hover:text-white bg-white/15 px-2 py-1 rounded-full"
+                >
+                  <ArrowUpToLine size={10} /> Make this my plan
                 </button>
               )}
             </div>
-            {heroIsUserPick && best && (
+            {heroIsUserPick && (
               <p className="text-[10px] text-white/70 -mt-1 mb-1.5">
-                LandMath&apos;s pick is {best.shortLabel} at {formatCurrency(best.financials.profit)} — shown below.
+                {planMatchesPick
+                  ? "Also LandMath\u2019s top pick."
+                  : best
+                  ? `LandMath\u2019s pick is ${best.shortLabel} at ${formatCurrency(best.financials.profit)} — shown below.`
+                  : "LandMath\u2019s own verdict is to pass at this price."}
               </p>
             )}
             <h2 className="text-lg font-bold leading-snug mb-1">{hero.label}</h2>
@@ -502,10 +574,14 @@ export default function ScenarioBoard({
             <div className="flex items-center gap-1.5 mt-3 flex-wrap">
               <ConfidencePill s={hero} />
               <FeasBadge s={hero} />
+              <FitPill s={hero} />
               <span className="text-[10px] text-white/70">
                 {hero.totalUnits} unit{hero.totalUnits > 1 ? "s" : ""} · {hero.totalBuildSqft.toLocaleString()} sqft new
               </span>
             </div>
+            <p className="text-[11px] text-white/85 mt-2 leading-relaxed flex gap-1.5">
+              <MapPin size={11} className="flex-shrink-0 mt-0.5" /> <span>{hero.fit.summary}</span>
+            </p>
           </div>
           <button
             onClick={() => setBestOpen(!bestOpen)}
@@ -528,9 +604,30 @@ export default function ScenarioBoard({
           </div>
           <h2 className="text-lg font-bold">Pass at this price</h2>
           <p className="text-xs text-gray-300 mt-1 leading-relaxed">
-            None of the {report.scenarios.length + report.longShots.length} legal development scenarios pencil at the current
-            ask. Try lowering the acquisition price (tap the Ask chip above) to find your maximum viable offer.
+            {passedOver
+              ? "Nothing that fits this neighborhood pencils at the current ask. The only scenarios that do are out of character for the area (see below)."
+              : `None of the ${report.all.length} legal development scenarios pencil at the current ask.`}
+            {" "}Try lowering the acquisition price (tap the Ask chip above) to find your maximum viable offer.
           </p>
+        </div>
+      )}
+
+      {/* ── What the neighborhood-fit rule passed over ────────────────────
+          Shown only while LandMath's own pick is the hero: the scenario
+          that earns more on paper but has no precedent nearby. */}
+      {passedOver && !heroIsUserPick && (
+        <div className="mt-3 rounded-2xl border border-amber-200 dark:border-amber-800/50 bg-amber-50 dark:bg-amber-900/20 px-4 py-3">
+          <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-200">
+            <strong>Higher on paper, but out of character:</strong> {passedOver.label} shows{" "}
+            {formatCurrency(passedOver.financials.profit)}
+            {best ? ` vs ${formatCurrency(best.financials.profit)} for the pick above` : ""}. {passedOver.fit.summary}
+          </p>
+          <button
+            onClick={() => { setPromotedId(passedOver.id); setBestOpen(true); }}
+            className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:underline"
+          >
+            <ArrowUpToLine size={11} /> I know this market — make it my plan
+          </button>
         </div>
       )}
 

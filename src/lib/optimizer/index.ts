@@ -128,6 +128,25 @@ export interface ScenarioFinancials {
   sellingBasis?: string;
 }
 
+/** How well a scenario's PRODUCT matches what is actually built nearby. */
+export type FitLevel = "common" | "present" | "rare" | "absent" | "unverified";
+
+export interface NeighborhoodFit {
+  level: FitLevel;
+  /** The product we looked for nearby, e.g. "homes with ADUs". */
+  product: string;
+  /** Matching properties within ¼ mile (null = not measured at that ring). */
+  quarterMile: number | null;
+  /** Matching properties within 1 mile (null = not measured). */
+  oneMile: number | null;
+  /** One-line plain-English read, shown on every scenario. */
+  summary: string;
+  /** False → never LandMath's headline pick. The headline needs REAL
+   *  precedent ("common" / "present"): one or two examples in a mile of
+   *  houses is not a market. Still listed; the user can promote it. */
+  headlineEligible: boolean;
+}
+
 export interface ScenarioResult {
   id: string;
   label: string;
@@ -143,6 +162,8 @@ export interface ScenarioResult {
   confidence: number;             // 0–100
   confidenceLabel: "High" | "Medium" | "Low";
   score: number;                  // risk-adjusted ranking metric
+  /** Neighborhood-context fit — gates the headline pick and scales the score. */
+  fit: NeighborhoodFit;
   financials: ScenarioFinancials;
   why: string[];                  // plain-english reasoning bullets
   citations: Citation[];
@@ -153,6 +174,12 @@ export interface OptimizerReport {
   best: ScenarioResult | null;    // top scenario at Medium+ confidence
   scenarios: ScenarioResult[];    // Medium+ confidence, ranked
   longShots: ScenarioResult[];    // Low confidence, ranked (shown collapsed)
+  /** Every evaluated scenario (unsliced) — lets a saved plan be found even
+   *  after re-pricing pushes it out of the visible lists. */
+  all: ScenarioResult[];
+  /** A scenario that out-earns `best` on paper but was passed over because
+   *  nothing like it exists nearby. Surfaced so the trade-off is explicit. */
+  passedOver: ScenarioResult | null;
   envelopeSummary: {
     zoningCode: string;
     city: string;
@@ -449,6 +476,149 @@ function worst(
   b: "permitted" | "conditional",
 ): "permitted" | "conditional" {
   return a === "conditional" || b === "conditional" ? "conditional" : "permitted";
+}
+
+// ─── Neighborhood fit ────────────────────────────────────────────────────────
+//
+// Profit says what is most lucrative ON PAPER; this says whether buyers on
+// this street have ever been offered the product. A scenario with zero
+// (or next to no) precedent inside a mile can still be listed (and the user
+// can promote it), but it never becomes LandMath's headline recommendation.
+
+const FIT_SCORE_MULT: Record<FitLevel, number> = {
+  common: 1, present: 0.97, rare: 0.85, absent: 0.55, unverified: 0.9,
+};
+
+function plural(n: number, one: string, many: string): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+export function assessNeighborhoodFit(
+  property: PropertyData,
+  raw: Pick<RawScenario, "form" | "unitsPerLot" | "adusPerLot" | "exit">,
+): NeighborhoodFit {
+  const nb = property.neighborhood;
+  const ctx = nb?.context;
+  const q = ctx?.quarterMile ?? null;
+  const m = ctx?.oneMile ?? null;
+  const city = property.city || "this city";
+
+  // ── Single-family products always match a residential street ─────────────
+  if (raw.form === "sfr" || raw.form === "flip") {
+    const share = q && q.total > 0 ? Math.round((q.sfr / q.total) * 100) : null;
+    return {
+      level: "common",
+      product: "single-family homes",
+      quarterMile: q ? q.sfr : null,
+      oneMile: m ? m.sfr : null,
+      summary: share != null
+        ? `Single-family is ${share >= 50 ? "the norm" : "established"} here — ${share}% of homes within ¼ mile.`
+        : "Single-family home — the default product on a residential street.",
+      headlineEligible: true,
+    };
+  }
+
+  // ── ADUs: parcels can't show them (no county use code); permits can ──────
+  if (raw.form === "sfr_adu" || raw.form === "keep_dadu") {
+    const saleComps = nb?.sales.filter((s) => s.typology === "sfr_with_adu").length ?? 0;
+    const typologyCount = nb?.typology?.counts?.sfr_with_adu ?? 0;
+    const permits = ctx?.adu ?? null;
+    const n = Math.max(permits?.count ?? 0, saleComps, typologyCount);
+    const src = permits
+      ? `${permits.source === "seattle_permits" ? "Seattle" : "Bellevue"} permit records, last ${permits.lookbackYears} yrs`
+      : "nearby sales";
+    let level: FitLevel;
+    let summary: string;
+    if (n >= 10) {
+      level = "common";
+      summary = `ADUs are established here — ${plural(n, "ADU permit", "ADU permits")} within 1 mile (${src}).`;
+    } else if (n >= 3) {
+      level = "present";
+      summary = `Some ADU precedent — ${plural(n, "ADU", "ADUs")} within 1 mile (${src}).`;
+    } else if (n >= 1) {
+      level = "rare";
+      const homes = m && m.total > 0 ? ` among ~${m.total.toLocaleString()} homes` : "";
+      summary = `Almost no ADU precedent — only ${plural(n, "ADU", "ADUs")} within 1 mile${homes} (${src}). You'd be among the first.`;
+    } else if (permits && !permits.partial) {
+      level = "absent";
+      summary = `No ADUs found within 1 mile (${src}). Legal under HB 1337, but buyers here have never been offered one.`;
+    } else {
+      level = "unverified";
+      summary = permits?.partial
+        ? `No ADUs found nearby, but ${city} permits aren't in a public feed (only neighboring Bellevue's are) — ADU demand is unproven here.`
+        : `Couldn't confirm a single ADU nearby — ${city} has no public permit feed and county records don't flag ADUs. Treated as unproven.`;
+    }
+    return {
+      level, product: "homes with ADUs",
+      quarterMile: null, oneMile: n,
+      summary,
+      // No real precedent — or none we can verify — never headlines.
+      headlineEligible: level === "common" || level === "present",
+    };
+  }
+
+  // ── Attached / multi-unit products: measure the housing mix ──────────────
+  const isMf = raw.form === "multifamily";
+  const dense = isMf || (raw.form === "plex" && raw.unitsPerLot >= 6);
+  const product = isMf ? "apartment / condo buildings"
+    : raw.form === "townhome" ? "townhomes & attached housing"
+    : dense ? "4+ unit buildings"
+    : "duplexes, plexes & townhomes";
+  const pick = (r: NonNullable<typeof q>): number =>
+    isMf ? r.apartment + r.condo
+    : dense ? r.fourplex + r.apartment + r.condo + r.townhome
+    : r.duplex + r.triplex + r.fourplex + r.townhome + (raw.form === "townhome" ? r.condo : 0);
+
+  if (q || m) {
+    const qn = q ? pick(q) : null;
+    const mn = m ? pick(m) : null;
+    const share1 = m && m.total > 0 && mn != null ? mn / m.total : 0;
+    let level: FitLevel;
+    if ((qn ?? 0) >= 3 || share1 >= 0.05) level = "common";
+    else if ((qn ?? 0) >= 1 || (mn ?? 0) >= 5) level = "present";
+    else if ((mn ?? 0) >= 1) level = "rare";
+    else level = m ? "absent" : "unverified";
+    const counts =
+      `${qn != null ? `${qn.toLocaleString()} within ¼ mile` : ""}` +
+      `${qn != null && mn != null ? ", " : ""}` +
+      `${mn != null ? `${mn.toLocaleString()} within 1 mile` : ""}`;
+    const sfrShare = q && q.total > 0 ? Math.round((q.sfr / q.total) * 100) : null;
+    const summary =
+      level === "common" ? `${cap(product)} are established here (${counts}).`
+      : level === "present" ? `Some ${product} nearby (${counts}).`
+      : level === "rare" ? `Almost no ${product} nearby (${counts}${m && m.total > 0 ? ` among ~${m.total.toLocaleString()} homes` : ""}) — out of character for this pocket.`
+      : level === "absent" ? `No ${product} within 1 mile${sfrShare != null ? ` — the ¼-mile around this lot is ${sfrShare}% single-family` : ""}. You'd be the only one.`
+      : `Only partial data on ${product} nearby (${counts}).`;
+    return { level, product, quarterMile: qn, oneMile: mn, summary, headlineEligible: level !== "absent" && level !== "rare" };
+  }
+
+  // Fallback: older saved properties carry one adaptive-radius parcel sample.
+  if (nb && nb.typology.total >= 20) {
+    const c = nb.typology.counts;
+    const n = isMf ? c.five_plus + c.condo
+      : dense ? c.fourplex + c.five_plus + c.condo
+      : c.duplex + c.triplex + c.fourplex + (raw.form === "townhome" ? c.condo : 0);
+    const share = n / nb.typology.total;
+    const miles = (nb.radiusM / 1609).toFixed(nb.radiusM >= 1609 ? 0 : 2).replace(/^0\./, ".");
+    const level: FitLevel = share >= 0.05 ? "common" : n >= 3 ? "present" : n >= 1 ? "rare" : "absent";
+    return {
+      level, product, quarterMile: null, oneMile: null,
+      summary: n > 0
+        ? `${plural(n, "example", "examples")} of ${product} among ${nb.typology.total} sampled parcels within ~${miles} mi.`
+        : `No ${product} among ${nb.typology.total} sampled parcels within ~${miles} mi. Re-run the address for the full ¼-mile / 1-mile read.`,
+      headlineEligible: level !== "absent" && level !== "rare",
+    };
+  }
+
+  return {
+    level: "unverified", product, quarterMile: null, oneMile: null,
+    summary: `No neighborhood data to confirm ${product} exist nearby — treat demand as unproven.`,
+    headlineEligible: true,
+  };
+}
+
+function cap(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 // ─── Evaluation ──────────────────────────────────────────────────────────────
@@ -895,29 +1065,27 @@ export function evaluateScenario(
     townhome: 64, plex: 62, multifamily: 55,
   } as Record<ScenarioForm, number>)[raw.form];
 
-  // ADU market-evidence rule: HB 1337 makes ADUs LEGAL everywhere in the UGA,
-  // but legality ≠ market. If not a single comp in the radius is an
-  // SFR-with-ADU, the resale premium is unproven there — penalize hard so
-  // ADU plays only surface as the headline when actual sales back them up.
-  if (raw.adusPerLot > 0) {
-    const nb = property.neighborhood;
-    const aduSaleComps = nb?.sales.filter((s) => s.typology === "sfr_with_adu").length ?? 0;
-    const aduTypologyCount = nb?.typology?.counts?.sfr_with_adu ?? 0;
-    const aduEvidence = Math.max(aduSaleComps, aduTypologyCount);
-    if (aduEvidence === 0) {
-      // Selling an unproven product is riskier than renting it.
-      confidence -= raw.exit === "sell" ? 16 : 8;
-      notes.push(
-        nb
-          ? "No SFR-with-ADU sales or structures found in the comp radius — the ADU resale premium is UNPROVEN in this pocket. Modeled anyway (HB 1337 makes it legal), but verify demand with an agent before betting on it."
-          : "No neighborhood data available to confirm ADU demand — treat the ADU premium as unproven.",
-      );
-    } else if (aduEvidence < 3) {
-      confidence -= raw.exit === "sell" ? 8 : 4;
-      notes.push(`Thin ADU precedent nearby (${aduEvidence} example${aduEvidence > 1 ? "s" : ""} in the comp radius) — some market risk on the ADU premium.`);
-    } else {
-      why.push(`ADU demand is proven here: ${aduEvidence} SFR-with-ADU examples in the comp radius.`);
-    }
+  // Neighborhood fit: legality ≠ market. A product nobody nearby has built
+  // (or that we can't verify anyone has) is penalized here, scaled down in
+  // the score below, and — when there is zero precedent — barred from being
+  // the headline pick in optimizeProperty().
+  const fit = assessNeighborhoodFit(property, raw);
+  const isAduForm = raw.adusPerLot > 0;
+  const fitPenalty: Record<FitLevel, number> = raw.exit === "sell"
+    ? { common: 0, present: 3, rare: 8, absent: 18, unverified: isAduForm ? 14 : 5 }
+    // Renting an unusual product is less risky than selling it.
+    : { common: 0, present: 2, rare: 4, absent: 10, unverified: isAduForm ? 7 : 3 };
+  confidence -= fitPenalty[fit.level];
+  if (fit.level === "common" || fit.level === "present") why.push(fit.summary);
+  else notes.push(fit.summary);
+
+  // Lot-split context: new lots much smaller than the street's typical lot.
+  const medianLot = property.neighborhood?.medianLotSqft ?? null;
+  if (raw.lots > 1 && medianLot && perLot < medianLot * 0.6) {
+    confidence -= 4;
+    notes.push(
+      `Each new lot (~${Math.round(perLot).toLocaleString()} sqft) would be ${Math.round((perLot / medianLot) * 100)}% of the typical lot nearby (${medianLot.toLocaleString()} sqft) — smaller than what this street is used to.`,
+    );
   }
 
   const feasibility = combineFeasibility(raw.zoningVerdict, hazardFeasibilityFloor(property.hazards ?? null));
@@ -940,9 +1108,13 @@ export function evaluateScenario(
 
   // ── Score: risk-adjusted profit, small bonus for speed ────────────────────
   const holdBonus = raw.exit === "hold" && (fin.annualCashFlow ?? 0) > 0 ? (fin.annualCashFlow ?? 0) * 2 : 0;
-  const score =
+  // An ADU we can't even verify nearby is scaled harder than other unknowns.
+  const fitMult = fit.level === "unverified" && isAduForm ? 0.7 : FIT_SCORE_MULT[fit.level];
+  const baseScore =
     (fin.profit + holdBonus) * (0.45 + 0.55 * (confidence / 100)) *
     (1 + Math.min(0.15, (fin.annualizedRoi || 0) / 400));
+  // Only scale GAINS down — shrinking a loss would make a bad fit look better.
+  const score = baseScore > 0 ? baseScore * fitMult : baseScore;
 
   const { label, shortLabel } = buildLabel(raw);
   return {
@@ -953,6 +1125,7 @@ export function evaluateScenario(
     totalUnits, totalBuildSqft: Math.round(totalBuildSqft),
     feasibility, confidence, confidenceLabel,
     score: Math.round(score),
+    fit,
     financials: fin,
     why, citations: dedupeCitations([...raw.legal, ...env.stateLaw.citations]),
     notes,
@@ -1025,17 +1198,32 @@ export function optimizeProperty(
   const confident = evaluated.filter((s) => s.confidenceLabel !== "Low");
   const longShots = evaluated.filter((s) => s.confidenceLabel === "Low").slice(0, 6);
 
-  // Best = highest score among Medium+ confidence with positive economics;
-  // fall back to best positive scenario overall.
+  // Best = highest score among Medium+ confidence with positive economics
+  // AND a product that has precedent nearby; fall back to the best positive
+  // in-character scenario overall. A scenario with no precedent within a mile
+  // is never the headline, however much it earns on paper.
+  const pencils = (s: ScenarioResult) => s.financials.profit > 0;
   const best =
-    confident.find((s) => s.financials.profit > 0) ??
-    evaluated.find((s) => s.financials.profit > 0) ??
+    confident.find((s) => pencils(s) && s.fit.headlineEligible) ??
+    evaluated.find((s) => pencils(s) && s.fit.headlineEligible) ??
     null;
+
+  // Be explicit about what the fit gate cost: the top out-of-character
+  // scenario, when it beats the pick on paper.
+  const topOffCharacter = evaluated
+    .filter((s) => pencils(s) && !s.fit.headlineEligible)
+    .sort((a, b) => b.financials.profit - a.financials.profit)[0] ?? null;
+  const passedOver =
+    topOffCharacter && (!best || topOffCharacter.financials.profit > best.financials.profit)
+      ? topOffCharacter
+      : null;
 
   return {
     best,
     scenarios: confident.slice(0, 12),
     longShots,
+    all: evaluated,
+    passedOver,
     envelopeSummary: {
       zoningCode: property.zoningCode,
       city: property.city,

@@ -90,6 +90,9 @@ export interface NeighborhoodData {
   isSparse: boolean;            // true when even 1.0 mi yields < 20 parcels
   sourceCity: string | null;
   compDiagnostic?: CompDataDiagnostic;
+  /** Built context at fixed ¼-mile and 1-mile rings + ADU permit precedent.
+   *  Optional: absent on older persisted properties and outside King County. */
+  context?: import("@/lib/neighborhood-context").NeighborhoodContext;
 }
 
 export type CaveatSeverity = "info" | "warning" | "block";

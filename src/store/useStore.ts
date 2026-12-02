@@ -237,6 +237,52 @@ export interface Settings {
   customCostPerSqft: Record<QualityTier, number>;
 }
 
+// ─── Per-address plan memory ─────────────────────────────────────────────────
+//
+// Property ids are minted per search (`prop-<timestamp>`), so anything keyed
+// by id is forgotten the next time the same address is analyzed. Plans are
+// keyed by the ADDRESS instead: re-search it, open it from Recents, or open a
+// shared link, and the plan + every override comes back.
+
+/** Everything the user decided for one address. Only non-default choices are
+ *  stored, so changing a default in Settings still flows into untouched fields. */
+export interface PlanState {
+  /** Scenario the user marked "my plan" (optimizer scenario id). */
+  planId?: string | null;
+  /** Assumptions-panel pins. */
+  sellPricePerSqft?: number;
+  sfrBuildSqft?: number;
+  timelineMonths?: number;
+  /** Page-level overrides. */
+  qualityTier?: QualityTier;
+  costPerSqft?: number;
+  financing?: FinancingConfig;
+  listPriceOverride?: number;
+  hoaOverride?: number;
+}
+
+export interface SavedPlan extends PlanState {
+  key: string;
+  address: string;
+  updatedAt: string;
+}
+
+/** Stable per-address key: "<street address>|<zip>", lowercase alphanumerics. */
+export function planKeyFor(p: Pick<PropertyData, "address" | "zip" | "city">): string {
+  const norm = (v: string | undefined) => (v ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return `${norm(p.address)}|${norm(p.zip) || norm(p.city)}`;
+}
+
+/** True when the plan holds no user decisions (nothing worth remembering). */
+export function isEmptyPlan(p: PlanState): boolean {
+  return (
+    !p.planId &&
+    p.sellPricePerSqft == null && p.sfrBuildSqft == null && p.timelineMonths == null &&
+    p.qualityTier == null && p.costPerSqft == null && p.financing == null &&
+    p.listPriceOverride == null && p.hoaOverride == null
+  );
+}
+
 interface AppState {
   // Current analysis in progress
   currentProperty: PropertyData | null;
@@ -246,10 +292,16 @@ interface AppState {
   // Saved analyses
   savedAnalyses: AnalysisResult[];
 
+  // Per-address plan memory (see PlanState)
+  plans: Record<string, SavedPlan>;
+
   // Settings
   settings: Settings;
 
   // Actions
+  /** Remember (or, when empty, forget) the plan for an address. */
+  savePlan: (key: string, address: string, plan: PlanState) => void;
+  clearPlan: (key: string) => void;
   setCurrentProperty: (property: PropertyData | null) => void;
   setCurrentAnalyses: (analyses: AnalysisResult[]) => void;
   setRecommendedStrategy: (strategy: Strategy | null) => void;
@@ -282,7 +334,30 @@ export const useStore = create<AppState>()(
       currentAnalyses: [],
       recommendedStrategy: null,
       savedAnalyses: [],
+      plans: {},
       settings: defaultSettings,
+
+      savePlan: (key, address, plan) =>
+        set((state) => {
+          const plans = { ...state.plans };
+          if (isEmptyPlan(plan)) delete plans[key];
+          else plans[key] = { ...plan, key, address, updatedAt: new Date().toISOString() };
+          // Cap at 200 addresses — drop the stalest.
+          const keys = Object.keys(plans);
+          if (keys.length > 200) {
+            keys
+              .sort((a, b) => plans[a].updatedAt.localeCompare(plans[b].updatedAt))
+              .slice(0, keys.length - 200)
+              .forEach((k) => delete plans[k]);
+          }
+          return { plans };
+        }),
+      clearPlan: (key) =>
+        set((state) => {
+          const plans = { ...state.plans };
+          delete plans[key];
+          return { plans };
+        }),
 
       setCurrentProperty: (property) => set({ currentProperty: property }),
       setCurrentAnalyses: (analyses) => set({ currentAnalyses: analyses }),
