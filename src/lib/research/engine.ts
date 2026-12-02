@@ -30,7 +30,16 @@ import {
   type ZoningQuery,
 } from "./types";
 
-export const DEFAULT_RESEARCH_MODEL = "claude-sonnet-5-5";
+/**
+ * Two tiers, measured on Medina R-16 (Dec 2026):
+ *   • everyday — Haiku: all seven hand-verified numbers right, ~$0.06, ~70 s.
+ *   • thorough — Sonnet: same numbers, ~$1.80, and it also caught a permanent
+ *     ordinance adopted six weeks earlier that the cheaper run missed.
+ * First-time lookups and background refreshes use the everyday model; the
+ * "Re-research" button asks for the thorough one.
+ */
+export const DEFAULT_RESEARCH_MODEL = "claude-haiku-5-5";
+export const DEFAULT_DEEP_MODEL = "claude-sonnet-5-5";
 /** Hard stop for one research run — stays inside the route's 300 s limit. */
 const RUN_TIMEOUT_MS = 240_000;
 const MAX_TURNS = 8;
@@ -102,6 +111,11 @@ export class ResearchError extends Error {
 
 export function researchModel(): string {
   return process.env.RESEARCH_MODEL || DEFAULT_RESEARCH_MODEL;
+}
+
+/** Model for an explicitly requested, more careful re-read. */
+export function deepResearchModel(): string {
+  return process.env.RESEARCH_MODEL_DEEP || DEFAULT_DEEP_MODEL;
 }
 
 // ─── Prompt ──────────────────────────────────────────────────────────────────

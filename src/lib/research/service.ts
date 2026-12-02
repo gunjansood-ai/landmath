@@ -286,7 +286,7 @@ export interface ResearchOutcome extends ZoningAnswer {
  */
 export async function researchNow(
   q: ZoningQuery,
-  opts: { client?: MessagesClient; now?: Date; store?: ResearchStore } = {},
+  opts: { client?: MessagesClient; now?: Date; store?: ResearchStore; model?: string } = {},
 ): Promise<ResearchOutcome> {
   const store = opts.store ?? (await getStore());
   const now = opts.now ?? new Date();
@@ -317,7 +317,7 @@ export async function researchNow(
     const { draft, usage } = await researchZoning(
       q,
       { known: hintsFrom(existing), knownNote: existing?.origin === "seed" ? "from LandMath's built-in table" : undefined },
-      { client: opts.client, today: now },
+      { client: opts.client, today: now, model: opts.model },
     );
     // The run may have discovered the zone; pick up anything already on file for it.
     const finalQ: ZoningQuery = { ...q, zone: draft.zone };

@@ -7,7 +7,7 @@
  */
 
 import { NextResponse } from "next/server";
-import { researchModel } from "@/lib/research/engine";
+import { deepResearchModel, researchModel } from "@/lib/research/engine";
 import { changeCheckDays, ttlDays } from "@/lib/research/resolve";
 import { dailyCap } from "@/lib/research/service";
 import { getStore } from "@/lib/research/store";
@@ -18,6 +18,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const base = {
     model: researchModel(),
+    deepModel: deepResearchModel(),
     hasAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY),
     editingEnabled: Boolean(process.env.RESEARCH_ADMIN_TOKEN) || process.env.NODE_ENV !== "production",
     dailyCap: dailyCap(),

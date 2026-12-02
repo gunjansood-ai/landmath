@@ -269,6 +269,10 @@ async function main() {
     const good = fakeClient("record_zoning_rules", medinaToolInput({ zone_code: "SF-3" }));
     const out = await researchNow({ state: "TX", city: "Austin", zone: "SF-3", lotSqft: 7000 }, { client: good.client, now: NOW, store });
     assert(out.status === "ready" && out.record?.tier === "researched" && out.usage?.searches === 2, "research run saves a researched record");
+    assert(good.calls[0].model === "claude-haiku-5-5" && out.record?.model === "claude-haiku-5-5", "everyday research uses the low-cost model");
+    const deep = fakeClient("record_zoning_rules", medinaToolInput({ zone_code: "R-1" }));
+    const deepOut = await researchNow({ state: "TX", city: "Dallas", zone: "R-1" }, { client: deep.client, now: NOW, store, model: "claude-sonnet-5-5" });
+    assert(deep.calls[0].model === "claude-sonnet-5-5" && deepOut.record?.model === "claude-sonnet-5-5", "a requested thorough run uses the stronger model");
     const again = await lookupZoning({ state: "TX", city: "Austin", zone: "SF-3", lotSqft: 7000 }, new Date());
     assert(again.status === "ready" && !again.stale, "second lookup is served from cache");
 

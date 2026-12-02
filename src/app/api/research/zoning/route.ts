@@ -6,10 +6,11 @@
  *          record is past its refresh date (or a change check is due) the
  *          refresh runs AFTER the response, so the page never waits on it.
  *
- *   POST   { state, city, county, zone, lotSqft, address, cornerLot, force }
+ *   POST   { state, city, county, zone, lotSqft, address, cornerLot, force, deep }
  *          Runs live research (reads the city's code on the web). Takes up to
  *          a few minutes the first time a district is seen; the result is
- *          saved for everyone after that.
+ *          saved for everyone after that. `deep: true` uses the more thorough
+ *          (and ~30x costlier) model — that's what the Re-research button sends.
  *
  *   PATCH  { key, field, value?, lotSqft?, note? }
  *          A person fixes or confirms a number. In production this needs the
@@ -27,6 +28,7 @@ import {
   saveCorrection,
   type ZoningAnswer,
 } from "@/lib/research/service";
+import { deepResearchModel } from "@/lib/research/engine";
 import type { ZoningQuery } from "@/lib/research/types";
 import { sendAlert } from "@/lib/notify";
 
@@ -109,7 +111,7 @@ export async function POST(req: NextRequest) {
       if (cached.status === "ready" && !cached.stale) return json(cached);
       if (cached.status === "pending") return json(cached, 202);
     }
-    const out = await researchNow(q);
+    const out = await researchNow(q, { model: body.deep === true ? deepResearchModel() : undefined });
     if (out.status === "error") {
       await sendAlert(`⚠️ Zoning research failed: ${q.city ?? q.county}, ${q.state} · ${q.zone ?? q.address} — ${out.reason ?? "unknown"}`);
     }

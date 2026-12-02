@@ -139,6 +139,8 @@ export default function ZoningRulesCard({ address, city, state, county, zoningCo
             address: z ? undefined : address,
             lotSqft: lotSizeSqft || undefined,
             force,
+            // An explicit re-research asks for the more thorough model.
+            deep: force,
           }),
         });
         const data = (await res.json()) as ZoningAnswer & { error?: string };
@@ -324,7 +326,7 @@ export default function ZoningRulesCard({ address, city, state, county, zoningCo
         </span>
         <button
           onClick={() => void research(zone, true)}
-          title="Read the city's code again now"
+          title="Read the city's code again now, with the more thorough model"
           className="inline-flex items-center gap-1 rounded-md border border-gray-200 dark:border-slate-600 px-2 py-1 text-[11px] font-medium text-gray-600 dark:text-slate-300 hover:bg-gray-50 dark:hover:bg-slate-700"
         >
           <RefreshCw size={11} /> Re-research
