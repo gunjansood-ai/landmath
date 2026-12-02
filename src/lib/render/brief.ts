@@ -26,6 +26,7 @@ import {
   type ViewId,
 } from "./types";
 import { LEVEL_FT } from "./terrain";
+import { edgeLengths, frontBoundaryY, rearBoundaryY } from "./parcel";
 
 const STYLE_BRIEF: Record<StyleId, { look: string; roof: string }> = {
   nw_midcentury: {
@@ -193,6 +194,52 @@ function garageLines(p: DesignPicks, plan: SitePlan): string[] {
   return lines;
 }
 
+/** The lot in words: a plain rectangle, or the real outline edge by edge. */
+function lotLines(p: DesignPicks, plan: SitePlan, front: string): string[] {
+  const shape = plan.shape;
+  if (!shape) {
+    return [
+      `A ${p.cornerLot ? "corner " : ""}residential lot ${ft(plan.lot.w)} wide by ${ft(plan.lot.d)} deep in a quiet, leafy suburban street. ${front} runs along the front of the lot.${p.cornerLot ? ` ${p.sideStreetName || "A side street"} runs along the ${p.sideStreetOn} side.` : ""}`,
+    ];
+  }
+  const edges = edgeLengths(shape);
+  const n = shape.pts.length;
+  const frontLen = edges.filter((e) => e.kind === "front").reduce((a, e) => a + e.len, 0);
+  const lines = [
+    `An irregular, ${edges.filter((e) => e.len >= 14).length}-sided ${shape.kinds.includes("street") ? "corner " : ""}residential lot of about ${sf(plan.lot.areaSqft)}, roughly ${ft(plan.lot.w)} across and ${ft(plan.lot.d)} deep at its widest, in a quiet, leafy suburban street. It is NOT a rectangle: follow the outline on the site plan.`,
+    `${front} runs along the front of the lot for ${ft(frontLen)}.`,
+  ];
+  // Each other street, with the side it is on and whether its edge cuts across at an angle.
+  const byStreet = new Map<string, { len: number; x: number; diag: number }>();
+  for (const e of edges) {
+    if (e.kind !== "street") continue;
+    const a = shape.pts[e.i], b = shape.pts[(e.i + 1) % n];
+    const name = e.street || p.sideStreetName || "A side street";
+    const cur = byStreet.get(name) ?? { len: 0, x: 0, diag: 0 };
+    const ang = Math.abs((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI) % 90;
+    cur.len += e.len;
+    cur.x += ((a[0] + b[0]) / 2) * e.len;
+    if (ang > 20 && ang < 70) cur.diag += e.len;
+    byStreet.set(name, cur);
+  }
+  for (const [name, v] of byStreet) {
+    const sideWord = v.x / v.len > plan.lot.w / 2 ? "right" : "left";
+    lines.push(
+      v.diag > v.len * 0.5
+        ? `${name} wraps around the ${sideWord} side: there the lot line runs diagonally for about ${ft(v.len)}, cutting off the front ${sideWord} corner, so the street passes the house at an angle and the lawn on that side is a wedge.`
+        : `${name} runs along the ${sideWord} side of the lot for about ${ft(v.len)}.`,
+    );
+  }
+  return lines;
+}
+
+function siting(p: DesignPicks, plan: SitePlan, front: string): string {
+  const cx = plan.house.x + plan.house.w / 2;
+  const frontY = plan.shape ? frontBoundaryY(plan.shape.pts, cx) ?? 0 : 0;
+  const rearY = plan.shape ? rearBoundaryY(plan.shape.pts, cx) ?? plan.lot.d : plan.lot.d;
+  return `The house sits ${ft(plan.house.y - frontY)} back from ${front} behind an open front lawn, with a ${ft(Math.max(0, rearY - plan.house.y - plan.house.h))} deep rear garden.`;
+}
+
 function cameraLine(view: ViewId, p: DesignPicks, plan: SitePlan): string {
   const front = p.frontStreetName || "the front street";
   const side = p.sideStreetName || "the side street";
@@ -247,10 +294,10 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     ...refs,
     "",
     "SITE",
-    `A ${picks.cornerLot ? "corner " : ""}residential lot ${ft(plan.lot.w)} wide by ${ft(plan.lot.d)} deep in a quiet, leafy suburban street. ${front} runs along the front of the lot.${picks.cornerLot ? ` ${picks.sideStreetName || "A side street"} runs along the ${picks.sideStreetOn} side.` : ""}`,
+    ...lotLines(picks, plan, front),
     ...(settingLine(view, picks) ? [settingLine(view, picks)!] : []),
     ...terrainLines(view, picks, plan),
-    `The house sits ${ft(plan.house.y)} back from ${front} behind an open front lawn, with a ${ft(plan.lot.d - plan.house.y - plan.house.h)} deep rear garden.`,
+    siting(picks, plan, front),
     "",
     "MASSING — get the scale right",
     `The house is ${ft(plan.house.w)} wide (${carLengths(plan.house.w)}) and ${ft(plan.house.h)} deep, ${levelsWord} above ground${picks.basement ? " over a lower level that is mostly below grade" : ", with no basement showing"}, about ${sf(prog.totalSqft)} in total.`,

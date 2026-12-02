@@ -13,6 +13,7 @@ import { buildBrief, viewsFor } from "./brief";
 import { generateImage, RenderError, type FetchLike } from "./openai";
 import { computeSitePlan } from "./site-plan";
 import { classifyTerrain } from "./terrain";
+import { bbox, coerceLotShape } from "./parcel";
 import { getRenderStore, type RenderStore } from "./store";
 import {
   clamp,
@@ -58,8 +59,11 @@ export function coercePicks(raw: unknown): DesignPicks {
   const cornerLot = o.cornerLot === true;
   let garageDoors = oneOf(o.garageDoors, ["front", "side_court", "side_street"] as const, "front");
   if (garageDoors === "side_street" && !cornerLot) garageDoors = "side_court";
-  const frontageFt = numIn(o.frontageFt, 20, 2000, 80);
-  const depthFt = numIn(o.depthFt, 30, 3000, 120);
+  const lotShape = coerceLotShape(o.lotShape);
+  // A real outline sets the lot's size; the two numbers are its bounding box.
+  const box = lotShape ? bbox(lotShape.pts) : null;
+  const frontageFt = box ? Math.max(20, Math.round(box.x1 - box.x0)) : numIn(o.frontageFt, 20, 2000, 80);
+  const depthFt = box ? Math.max(30, Math.round(box.y1 - box.y0)) : numIn(o.depthFt, 30, 3000, 120);
   const rise = (v: unknown) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.max(-150, Math.min(150, Math.round(n * 2) / 2)) : 0;
@@ -91,6 +95,8 @@ export function coercePicks(raw: unknown): DesignPicks {
     depthRiseFt,
     streetSetting: oneOf(o.streetSetting, STREET_SETTINGS, "midblock"),
     facingStreetName: text(o.facingStreetName, 60),
+    lotShape,
+    frontBearing: lotShape && Number.isFinite(Number(o.frontBearing)) && o.frontBearing !== null ? ((Number(o.frontBearing) % 360) + 360) % 360 : null,
     notes: text(o.notes, 300),
   };
 }

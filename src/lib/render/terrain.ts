@@ -16,6 +16,7 @@
  */
 
 import type { Compass } from "./types";
+import type { PipeLine } from "./parcel";
 
 const FT_PER_DEG_LAT = 364_567.2;
 const M_TO_FT = 3.28084;
@@ -81,7 +82,12 @@ export function fitGround(samples: GroundSample[]): GroundFit | null {
 
 /** Unit vectors (east, north) for "to the right" and "toward the back",
  *  standing in the front street facing the house. */
-export function lotAxes(frontSide: Compass): { right: [number, number]; back: [number, number] } {
+export function lotAxes(frontSide: Compass | number): { right: [number, number]; back: [number, number] } {
+  if (typeof frontSide === "number") {
+    // `frontSide` is the compass bearing from the house toward its front street.
+    const b = (frontSide * Math.PI) / 180;
+    return { right: [-Math.cos(b), Math.sin(b)], back: [-Math.sin(b), -Math.cos(b)] };
+  }
   switch (frontSide) {
     case "S": return { right: [1, 0], back: [0, 1] };
     case "N": return { right: [-1, 0], back: [0, -1] };
@@ -100,7 +106,7 @@ export interface LotSlope {
 /** The plane's slope expressed across this lot, as seen from the front street. */
 export function slopeAcrossLot(
   fit: Pick<GroundFit, "gx" | "gy">,
-  frontSide: Compass,
+  frontSide: Compass | number,
   frontageFt: number,
   depthFt: number,
 ): LotSlope {
@@ -282,14 +288,27 @@ export async function fetchRoads(lat: number, lng: number, timeoutMs = 15_000): 
 export interface SiteContext {
   ground: GroundFit | null;
   street: StreetContext | null;
+  /** Real parcel outline (ft east/north of the house point), or null where no parcel layer covers the address. */
+  parcel: { ring: [number, number][]; streets: (string | null)[]; areaSqft: number; source: string; pipes: PipeLine[] } | null;
   /** Plain-English reasons a part is missing. */
   notes: string[];
 }
 
 /** Everything the studio needs about the site, from the two public sources. */
-export async function readSite(lat: number, lng: number, streetName: string, frontageFt?: number): Promise<SiteContext> {
+export async function readSite(lat: number, lng: number, streetName: string, frontageFt?: number, state = "", city = ""): Promise<SiteContext> {
   const notes: string[] = [];
-  const [g, r] = await Promise.allSettled([fetchGround(lat, lng), fetchRoads(lat, lng)]);
+  const { fetchParcel, fetchPipes, edgeStreets, pipesOnLot } = await import("./parcel");
+  const [g, r, pc, pp] = await Promise.allSettled([fetchGround(lat, lng), fetchRoads(lat, lng), fetchParcel(lat, lng, state), fetchPipes(lat, lng, city, state)]);
+  const outline = pc.status === "fulfilled" ? pc.value : null;
+  const parcel = outline
+    ? {
+        ring: outline.ring,
+        streets: edgeStreets(outline.ring, r.status === "fulfilled" ? r.value : []),
+        areaSqft: outline.areaSqft,
+        source: outline.source,
+        pipes: pp.status === "fulfilled" ? pipesOnLot(pp.value, outline.ring) : [],
+      }
+    : null;
   let ground: GroundFit | null = null;
   if (g.status === "fulfilled") {
     ground = fitGround(g.value);
@@ -300,5 +319,5 @@ export async function readSite(lat: number, lng: number, streetName: string, fro
     street = readStreets(r.value, streetName, frontageFt);
     if (!street) notes.push("Couldn't find the street next to this lot in the road data.");
   } else notes.push("The road data service didn't answer.");
-  return { ground, street, notes };
+  return { ground, street, parcel, notes };
 }

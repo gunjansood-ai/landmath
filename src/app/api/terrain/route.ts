@@ -1,7 +1,8 @@
 /**
- * GET /api/terrain?lat=&lng=&street=&frontage=
+ * GET /api/terrain?lat=&lng=&street=&frontage=&state=
  *
- * Ground slope (USGS 3DEP) and street side / T-junction (Census TIGER) for one
+ * Ground slope (USGS 3DEP), street side / T-junction (Census TIGER) and the real
+ * parcel outline (state parcel layer, Washington today) for one
  * address, for the rendering studio. Public data, no key, nothing stored: the
  * answer for a spot never changes, so the CDN keeps it for a month.
  */
@@ -22,7 +23,8 @@ export async function GET(req: NextRequest) {
   }
   const street = (p.get("street") ?? "").slice(0, 80);
   const frontage = Number(p.get("frontage"));
-  const site = await readSite(lat, lng, street, Number.isFinite(frontage) && frontage > 10 ? Math.min(frontage, 600) : undefined);
+  const state = (p.get("state") ?? "").slice(0, 2).toUpperCase();
+  const site = await readSite(lat, lng, street, Number.isFinite(frontage) && frontage > 10 ? Math.min(frontage, 600) : undefined, state, (p.get("city") ?? "").slice(0, 60));
   const ok = site.ground !== null || site.street !== null;
   return NextResponse.json(site, {
     headers: {

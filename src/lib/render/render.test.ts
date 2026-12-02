@@ -13,6 +13,8 @@ import { coercePicks, coerceSetbacks, createRender, designHash, isPngDataUrl, is
 import { computeSitePlan, guessLotDims, northRotation, sitePlanSvg } from "./site-plan";
 import { MemoryRenderStore, PostgresRenderStore } from "./store";
 import { streetFromAddress, type DesignPicks, type PlanSetbacks } from "./types";
+import { bbox, buildLotShape, coerceLotShape, edgeStreets, fitHouse, frontChoices, insetShape, pipesOnLot, pointInPolygon, polygonArea, simplifyRing, stripHitsRect, type PipeLine, type Pt } from "./parcel";
+import { lotAxes } from "./terrain";
 import { classifyTerrain, fitGround, gridOffsets, normalizeStreet, readStreets, slopeAcrossLot, type Road } from "./terrain";
 
 let passed = 0;
@@ -299,6 +301,99 @@ async function main() {
     const svgSloped = sitePlanSvg(plan, sloped);
     assert(svgSloped.includes("uphill: 9 ft higher on the right") && svgSloped.includes("6 ft higher at the street"), "plan drawing shows both slope arrows");
     assert(designHash(sloped, SB_7611) !== designHash(PICKS_7611, SB_7611), "a different slope is a different design");
+  }
+
+
+  console.log("\n── Real parcel outline (10728 NE 26th St, Bellevue) ──");
+  {
+    // The ring as King County publishes it (ft east/north of the house), curve segments and all.
+    const raw: Pt[] = [[84.6,39.6],[84.6,19.0],[84.6,18.8],[84.6,17.7],[84.4,16.6],[84.2,15.5],[83.9,14.5],[83.6,13.4],[83.1,12.4],[82.6,11.5],[82.0,10.5],[81.4,9.7],[80.7,8.8],[79.9,8.1],[79.1,7.3],[-8.0,-63.1],[-8.4,-63.4],[-9.3,-64.0],[-10.2,-64.6],[-11.2,-65.1],[-12.2,-65.5],[-13.3,-65.8],[-14.3,-66.1],[-15.4,-66.3],[-16.5,-66.4],[-18.4,-66.4],[-62.9,-65.7],[-65.2,42.7],[84.6,39.6]];
+    const roads: Road[] = [
+      { name: "NE 26th St", path: [[-1192, -119], [-313, -92], [-21, -93], [61, -104]] },
+      { name: "108th Ave NE", path: [[-17, -665], [-18, -378], [-21, -93], [23, -71], [55, -48], [83, -20], [93, -5], [99, 11], [107, 53], [109, 94], [110, 476]] },
+      { name: "107th Ave NE", path: [[-313, -92], [-402, 158], [-436, 528]] },
+    ];
+    const ring = simplifyRing(raw);
+    assert(ring.length >= 5 && ring.length <= 8 && polygonArea(ring) > 0, `curve segments collapse: 29 points → ${ring.length}, counter-clockwise`);
+    assert(Math.abs(polygonArea(ring) - 12230) < 250, `area stays close to the recorded 12,230 sf (got ${Math.round(polygonArea(ring))})`);
+    const streets = edgeStreets(ring, roads);
+    const shape = buildLotShape(ring, streets, "Northeast 26th Street", "S");
+    const kindLen = (k: string) => shape.pts.reduce((a, p, i) => a + (shape.kinds[i] === k ? Math.hypot(shape.pts[(i + 1) % shape.pts.length][0] - p[0], shape.pts[(i + 1) % shape.pts.length][1] - p[1]) : 0), 0);
+    assert(Math.round(kindLen("front")) > 40 && Math.round(kindLen("front")) < 52, `only about 46 ft fronts NE 26th (got ${Math.round(kindLen("front"))})`);
+    assert(kindLen("street") > 130 && shape.streets.includes("108th Ave NE"), `the diagonal and east edge face 108th Ave NE (${Math.round(kindLen("street"))} ft)`);
+    assert(kindLen("rear") > 140 && kindLen("side") > 100, "north edge is the rear, west edge the side");
+    const bb = bbox(shape.pts);
+    assert(Math.round(bb.x1) === 150 && Math.round(bb.y1) === 109 && bb.x0 === 0 && bb.y0 === 0, `lot is 150 × 109 ft, not 91 × 137 (got ${Math.round(bb.x1)} × ${Math.round(bb.y1)})`);
+
+    const sb: PlanSetbacks = { frontFt: 20, rearFt: 20, sideFt: 5, streetSideFt: 20, maxHeightFt: 35, maxLotCoveragePct: 35, maxFAR: 0.46 };
+    const env = insetShape(shape, (k) => (k === "side" ? 5 : 20));
+    assert(env.length >= 3 && polygonArea(env) > 3000 && polygonArea(env) < polygonArea(shape.pts) * 0.6, `setback envelope is ${Math.round(polygonArea(env))} sf`);
+    const picks = coercePicks({ levels: 2, targetSqft: 6250, garageBays: 3, garageDoors: "front", frontSide: "S", frontStreetName: "Northeast 26th Street", cornerLot: true, sideStreetOn: "right", lotShape: shape });
+    assert(picks.lotShape !== null && picks.frontageFt === 150 && picks.depthFt === 109, "picks carry the outline; frontage and depth follow it");
+    const plan = computeSitePlan(picks, sb, { lotSqft: 12466 });
+    const h = plan.house;
+    const corners: Pt[] = [[h.x, h.y], [h.x + h.w, h.y], [h.x, h.y + h.h], [h.x + h.w, h.y + h.h]];
+    assert(h.w > 30 && corners.every((c) => pointInPolygon([c[0] + (c[0] > h.x ? -0.1 : 0.1), c[1] + (c[1] > h.y ? -0.1 : 0.1)], plan.envelopePolygon!)), `house (${h.w} × ${h.h}) sits wholly inside the setback envelope`);
+    assert(plan.garage !== null && plan.driveway !== null && plan.driveway.y >= 0 && plan.driveway.h > 20, "driveway runs from the real front lot line to the garage");
+    assert(plan.warnings.some((w) => w.includes("simple rectangle") && w.includes("L-shaped")), "says the shape, not the code, is what limits a rectangular house");
+    assert(plan.cameras.length === 5 && plan.cameras.filter((c) => c.viewId !== "garden").every((c) => !pointInPolygon([c.x, c.y], shape.pts)) && pointInPolygon([plan.cameras[2].x, plan.cameras[2].y], shape.pts), "street cameras stand outside the lot; the garden camera inside");
+    const svg = sitePlanSvg(plan, picks, { setbacks: sb });
+    assert(svg.includes("<polyline") && svg.includes("108th Ave NE") && svg.includes("Northeast 26th Street") && svg.includes("street setback"), "drawing: road band follows the street edges, both streets named");
+    assert(!svg.includes("NaN") && !svg.includes("undefined"), "drawing has no broken numbers");
+    const brief = buildBrief("arrival", picks, plan, { hasPlanImage: true, hasReferenceRender: false });
+    assert(brief.includes("NOT a rectangle") && brief.includes("runs diagonally") && brief.includes("108th Ave NE"), "brief describes the irregular lot and the diagonal street edge");
+
+
+    // ── City utility mains crossing the lot (as Bellevue's utility map has them) ──
+    const mains: PipeLine[] = [
+      { kind: "sewer", diameterIn: 8, pts: [[-18, -98], [-46, -46], [-63, -13]] },
+      { kind: "sewer", diameterIn: 8, pts: [[16, 49], [4, 40], [-63, -13]] },
+      { kind: "sewer", diameterIn: 8, pts: [[-63, -13], [-98, 39], [-131, 89]] },
+      { kind: "storm", diameterIn: 30, pts: [[-45, -70], [-79, 121]] },
+      { kind: "storm", diameterIn: 12, pts: [[111, -2], [8, -103]] },
+      { kind: "water", diameterIn: 8, pts: [[79, -25], [49, -47], [0, -82]] },
+    ];
+    const onLot = pipesOnLot(mains, ring);
+    assert(onLot.length === 3 && onLot.filter((m) => m.kind === "sewer").length === 2 && onLot.some((m) => m.kind === "storm" && m.diameterIn === 30), `three mains run through the lot: two sewer, one 30-inch storm; mains in the street are ignored (got ${onLot.length})`);
+    const choices = frontChoices(ring, streets);
+    assert(choices[0].name === "108th Ave NE" && choices[0].lengthFt > 110 && choices[1].name === "NE 26th St" && Math.abs(choices[1].bearing - 180) < 3, `house could face 108th (${choices[0].lengthFt} ft, bearing ${choices[0].bearing}°) or NE 26th (${choices[1].lengthFt} ft)`);
+    const ax = lotAxes(180), axS = lotAxes("S");
+    assert(Math.abs(ax.right[0] - axS.right[0]) < 1e-9 && Math.abs(ax.back[1] - axS.back[1]) < 1e-9 && Math.abs(lotAxes(90).back[0] + 1) < 1e-9, "a bearing gives the same axes as its compass side");
+    const sameS = buildLotShape(ring, streets, "NE 26th St", 180);
+    assert(sameS.pts.every((q, i) => Math.abs(q[0] - shape.pts[i][0]) < 0.11 && Math.abs(q[1] - shape.pts[i][1]) < 0.11), "facing bearing 180° draws the same lot as facing south");
+
+    const southPiped = buildLotShape(ring, streets, "Northeast 26th Street", "S", { pipes: onLot, clearFt: 10 });
+    const diagPiped = buildLotShape(ring, streets, "108th Ave NE", choices[0].bearing, { pipes: onLot, clearFt: 10 });
+    assert(southPiped.keepClear?.length === 3 && Math.abs(polygonArea(diagPiped.pts) - polygonArea(shape.pts)) < 20, "strips ride along with the outline; turning the lot keeps its area");
+    const mk = (ls: typeof shape, bearing: number | null) => coercePicks({ levels: 2, targetSqft: 6250, garageBays: 3, garageDoors: "front", frontSide: "S", frontBearing: bearing, frontStreetName: "x", lotShape: ls });
+    const planSouth = computeSitePlan(mk(southPiped, null), sb, { lotSqft: 12466 });
+    const planDiag = computeSitePlan(mk(diagPiped, choices[0].bearing), sb, { lotSqft: 12466 });
+    assert(planSouth.program.totalSqft < plan.program.totalSqft * 0.5, `facing NE 26th, the mains leave room for far less (${planSouth.program.totalSqft} sf vs ${plan.program.totalSqft})`);
+    assert(planDiag.program.totalSqft > planSouth.program.totalSqft * 2 && planDiag.house.w > 45, `facing 108th the house fits beside them (${planDiag.house.w} × ${planDiag.house.h}, ${planDiag.program.totalSqft} sf)`);
+    assert(diagPiped.keepClear!.every((k) => !stripHitsRect(k, planDiag.house)) && southPiped.keepClear!.every((k) => !stripHitsRect(k, planSouth.house)), "the house never sits within 10 ft of a main");
+    assert(shape.keepClear === undefined && stripHitsRect({ kind: "sewer", label: "", pts: [[0, 0], [100, 100]], halfFt: 5 }, { x: 40, y: 40, w: 20, h: 20 }) && !stripHitsRect({ kind: "sewer", label: "", pts: [[0, 0], [100, 0]], halfFt: 5 }, { x: 40, y: 6, w: 20, h: 20 }), "strip test: a line through a rectangle hits; one 6 ft away with 5 ft clearance doesn't");
+    assert(planDiag.warnings.some((w) => w.includes("City utility mains cross this lot") && w.includes("title report")), "plan warns about the mains and points to the title report");
+    const svgPipes = sitePlanSvg(planDiag, mk(diagPiped, choices[0].bearing), { setbacks: sb });
+    assert(svgPipes.includes("storm drain") && svgPipes.includes("sewer main") && svgPipes.includes("lotclip") && !svgPipes.includes("NaN"), "drawing shows the mains and their keep-clear bands");
+    assert(svgPipes.includes(`rotate(${180 - choices[0].bearing} 24 26)`), "north arrow turns with the lot");
+    const rt = coerceLotShape(JSON.parse(JSON.stringify(diagPiped)));
+    assert(rt?.keepClear?.length === 3 && rt.keepClear[0].halfFt === 10 && coerceLotShape({ ...diagPiped, keepClear: [{ kind: "gas", pts: [[0, 0], [1, 1]], halfFt: 5 }, { kind: "sewer", pts: [[0, 0]], halfFt: 5 }] })?.keepClear === undefined, "strips survive the round trip; junk strips are dropped");
+    assert(coercePicks({ frontBearing: 141 }).frontBearing === null && mk(diagPiped, 501).frontBearing === 141, "a bearing only counts with an outline, and is wrapped to 0–360");
+
+    // Turned to face another way, it is the same lot.
+    const east = buildLotShape(ring, streets, "108th Ave NE", "E");
+    assert(Math.abs(polygonArea(east.pts) - polygonArea(shape.pts)) < 20 && east.kinds.filter((k) => k === "front").length >= 2, "re-facing the lot keeps its area and re-labels the edges");
+    // A plain rectangle through the same code gives the plain answer.
+    const rect = buildLotShape([[0, 0], [80, 0], [80, 120], [0, 120]], [ "Elm St", null, null, null ], "Elm St", "S");
+    assert(rect.kinds.join() === "front,side,rear,side", `rectangle: front, side, rear, side (got ${rect.kinds.join()})`);
+    const renv = insetShape(rect, (k) => (k === "front" ? 20 : k === "rear" ? 25 : 5));
+    assert(Math.round(polygonArea(renv)) === 70 * 75, "rectangle envelope is exactly lot minus setbacks");
+    const fit = fitHouse(renv, 2400)!;
+    assert(Math.abs(fit.w * fit.h - 2400) < 30 && fit.y === 20 && Math.abs(fit.x + fit.w / 2 - 40) < 2, "house lands on the front setback line, centred");
+    assert(fitHouse(renv, 99999) !== null && fitHouse([[0, 0], [10, 0], [5, 8]], 2000) === null, "too-big asks shrink to fit; a sliver holds nothing");
+    assert(coerceLotShape({ pts: [[0, 0], [1, 0]] }) === null && coerceLotShape({ pts: [[0, 0], [0, 100], [80, 100], [80, 0]], kinds: ["front"] }) === null && coerceLotShape(null) === null, "bad outlines (too few points, clockwise) are rejected");
+    assert(coerceLotShape({ pts: rect.pts, kinds: rect.kinds, streets: ["<b>Elm</b>", null, null, null] })?.streets[0] === "bElm/b", "street names are stripped of markup");
+    assert(designHash(picks, sb) !== designHash({ ...picks, lotShape: null }, sb), "the outline is part of the design");
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

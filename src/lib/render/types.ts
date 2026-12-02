@@ -72,6 +72,9 @@ export const FRONT_LABELS: Record<FrontId, string> = {
   porch: "Covered front porch",
 };
 
+import type { LotShape } from "./parcel";
+export type { LotShape } from "./parcel";
+
 export type Compass = "N" | "E" | "S" | "W";
 export const STREET_SETTINGS = ["midblock", "tee", "culdesac"] as const;
 export type StreetSetting = (typeof STREET_SETTINGS)[number];
@@ -104,6 +107,9 @@ export interface DesignPicks {
   depthFt: number;
   /** Which way the front street lies from the lot (for the north arrow and sun). */
   frontSide: Compass;
+  /** Exact compass bearing from the house to the street it faces, when the lot
+   *  has a real outline and the front edge isn't square to the compass. */
+  frontBearing: number | null;
   frontStreetName: string;
   cornerLot: boolean;
   /** Side street position as seen from the front street, corner lots only. */
@@ -120,6 +126,8 @@ export interface DesignPicks {
   streetSetting: StreetSetting;
   /** Name of the street that meets the front street opposite the house (tee only). */
   facingStreetName: string;
+  /** Real parcel outline in the plan's frame; null = draw a frontage × depth rectangle. */
+  lotShape: LotShape | null;
   /** Free-text extras ("reflecting pool in the entry court"). */
   notes: string;
 }
@@ -169,7 +177,12 @@ export const VIEW_LABELS: Record<ViewId, string> = {
 
 /** Everything derived from picks + setbacks. All lengths in feet. */
 export interface SitePlan {
+  /** w × d is the lot's bounding box when it has a real outline. */
   lot: { w: number; d: number; areaSqft: number };
+  /** Real outline and its setback envelope, when the lot isn't drawn as a rectangle. */
+  shape: LotShape | null;
+  envelopePolygon: [number, number][] | null;
+  /** Bounding box of the buildable envelope. */
   envelope: Rect;
   /** Narrower envelope for upper floors, when the code steps them back. */
   upperEnvelope: Rect | null;

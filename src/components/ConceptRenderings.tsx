@@ -33,7 +33,8 @@ import {
   type StyleId,
   type ViewId,
 } from "@/lib/render/types";
-import { classifyTerrain, slopeAcrossLot, type SiteContext } from "@/lib/render/terrain";
+import { classifyTerrain, normalizeStreet, slopeAcrossLot, type SiteContext } from "@/lib/render/terrain";
+import { bbox, buildLotShape, edgeLengths, frontChoices, pipesCovered, type PipeLine } from "@/lib/render/parcel";
 import type { ZoningAnswer } from "@/lib/research/service";
 
 interface Props {
@@ -99,6 +100,8 @@ function defaultPicks(p: Props): DesignPicks {
     cornerLot: false,
     sideStreetOn: "right",
     sideStreetName: "",
+    lotShape: null,
+    frontBearing: null,
     terrain: "flat",
     crossRiseFt: 0,
     depthRiseFt: 0,
@@ -118,16 +121,73 @@ interface SavedSite {
   streetName?: string;
   streetMatched?: boolean;
   facingStreet?: string | null;
+  /** The property's address line, for telling its own street from a side street. */
+  address?: string;
+  /** Parcel outline, ft east/north of the house. null = none available here; undefined = not looked up yet. */
+  ring?: [number, number][] | null;
+  ringStreets?: (string | null)[];
+  parcelSource?: string;
+  parcelArea?: number;
+  /** City utility mains crossing the lot. undefined = not looked up yet. */
+  pipes?: PipeLine[];
 }
 
 const COMPASS_8 = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
 const SIDE_WORD: Record<DesignPicks["frontSide"], string> = { N: "north", E: "east", S: "south", W: "west" };
 
-/** Re-express the measured slope for the lot as currently described. */
-function withMeasuredSlope(p: DesignPicks, site: SavedSite | null): DesignPicks {
+/**
+ * Apply what the site lookup found to the design as currently described: the
+ * real lot outline (turned to face the chosen front street) and the measured
+ * slope across it.
+ */
+function applySite(
+  p: DesignPicks,
+  site: SavedSite | null,
+  opts: { keepRise: boolean; rectangle: boolean; face: string | null; clearFt: number },
+): DesignPicks {
   if (!site) return p;
-  const s = slopeAcrossLot(site, p.frontSide, p.frontageFt, p.depthFt);
-  return { ...p, ...s, terrain: classifyTerrain(s.crossRiseFt, s.depthRiseFt, p.frontageFt, p.depthFt) };
+  let q = p;
+  if (site.ring && site.ring.length >= 3 && !opts.rectangle) {
+    const streets = site.ringStreets ?? [];
+    // Which street the house faces: the user's pick, else the address's street,
+    // unless another street has much more frontage (a corner cut-off lot).
+    const choices = frontChoices(site.ring, streets);
+    const address = choices.find((c) => normalizeStreet(c.name) === normalizeStreet(streetFromAddress(site.address ?? "")));
+    const picked =
+      choices.find((c) => opts.face && normalizeStreet(c.name) === normalizeStreet(opts.face)) ??
+      (address && choices[0] && choices[0].lengthFt < address.lengthFt * 1.5 ? address : choices[0]) ??
+      null;
+    const facing: DesignPicks["frontSide"] | number = picked ? picked.bearing : q.frontSide;
+    const frontName = picked ? (picked === address ? streetFromAddress(site.address ?? "") || picked.name : picked.name) : q.frontStreetName;
+    const shape = buildLotShape(site.ring, streets, frontName, facing, { pipes: site.pipes ?? [], clearFt: opts.clearFt });
+    const b = bbox(shape.pts);
+    const sides = edgeLengths(shape).filter((e) => e.kind === "street");
+    const total = sides.reduce((a, e) => a + e.len, 0);
+    const n = shape.pts.length;
+    const midX = total > 0 ? sides.reduce((a, e) => a + ((shape.pts[e.i][0] + shape.pts[(e.i + 1) % n][0]) / 2) * e.len, 0) / total : 0;
+    const corner = total >= 20;
+    const name = sides.slice().sort((x, y) => y.len - x.len)[0]?.street ?? "";
+    q = {
+      ...q,
+      lotShape: shape,
+      frontBearing: picked ? picked.bearing : null,
+      frontSide: picked ? (["N", "E", "S", "W"] as const)[Math.round(picked.bearing / 90) % 4] : q.frontSide,
+      frontStreetName: frontName,
+      frontageFt: Math.round(b.x1),
+      depthFt: Math.round(b.y1),
+      cornerLot: corner,
+      sideStreetOn: corner ? (midX > b.x1 / 2 ? "right" : "left") : q.sideStreetOn,
+      sideStreetName: corner ? name || q.sideStreetName : q.sideStreetName,
+      garageDoors: !corner && q.garageDoors === "side_street" ? "side_court" : q.garageDoors,
+    };
+  } else if (q.lotShape) {
+    q = { ...q, lotShape: null, frontBearing: null };
+  }
+  if (!opts.keepRise && Number.isFinite(site.gx)) {
+    const sl = slopeAcrossLot(site, q.lotShape && q.frontBearing !== null ? q.frontBearing : q.frontSide, q.frontageFt, q.depthFt);
+    q = { ...q, ...sl, terrain: classifyTerrain(sl.crossRiseFt, sl.depthRiseFt, q.frontageFt, q.depthFt) };
+  }
+  return q;
 }
 
 function toSetbacks(f: SetbackForm): PlanSetbacks | null {
@@ -185,6 +245,12 @@ export default function ConceptRenderings(props: Props) {
   const [siteNote, setSiteNote] = useState<string | null>(null);
   /** The user typed the slope in, so lot edits no longer overwrite it. */
   const [riseManual, setRiseManual] = useState(false);
+  /** The user chose a plain rectangle over the real parcel outline. */
+  const [rectangle, setRectangle] = useState(false);
+  /** Street the house faces, when the user chose one (null = automatic). */
+  const [face, setFace] = useState<string | null>(null);
+  /** Clearance kept each side of a city utility main, ft (0 = ignore them). */
+  const [clearFt, setClearFt] = useState(10);
   const [renders, setRenders] = useState<RenderMeta[]>([]);
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [busyView, setBusyView] = useState<ViewId | null>(null);
@@ -204,7 +270,7 @@ export default function ConceptRenderings(props: Props) {
       setSiteBusy(true);
       setSiteNote(null);
       try {
-        const q = new URLSearchParams({ lat: lat.toFixed(6), lng: lng.toFixed(6), street: streetFromAddress(props.address), frontage: String(guessLotDims(lotSizeSqft || 8000).frontageFt) });
+        const q = new URLSearchParams({ lat: lat.toFixed(6), lng: lng.toFixed(6), street: streetFromAddress(props.address), frontage: String(guessLotDims(lotSizeSqft || 8000).frontageFt), state, city: city ?? "" });
         const res = await fetch(`/api/terrain?${q}`);
         const data = (await res.json()) as SiteContext & { error?: string };
         if (isCancelled()) return;
@@ -216,16 +282,21 @@ export default function ConceptRenderings(props: Props) {
           gx: data.ground.gx, gy: data.ground.gy, slopePct: data.ground.slopePct, uphillBearing: data.ground.uphillBearing,
           streetSide: data.street?.frontSide, streetName: data.street?.name, streetMatched: data.street?.matched,
           facingStreet: data.street?.facingStreet ?? null,
+          ring: data.parcel?.ring ?? null, ringStreets: data.parcel?.streets, parcelSource: data.parcel?.source, parcelArea: data.parcel?.areaSqft,
+          pipes: data.parcel?.pipes ?? [], address: props.address,
         };
         setSite(next);
         setRiseManual(false);
+        setRectangle(false);
+        setFace(null);
+        setClearFt(10);
         setPicks((p) => {
           let q2 = p;
           if (first && data.street?.matched) {
             q2 = { ...q2, frontSide: data.street.frontSide };
             if (data.street.facingStreet) q2 = { ...q2, streetSetting: "tee", facingStreetName: data.street.facingStreet };
           }
-          return withMeasuredSlope(q2, next);
+          return applySite(q2, next, { keepRise: false, rectangle: false, face: null, clearFt: 10 });
         });
         if (!data.street) setSiteNote(data.notes?.find((n) => n.includes("street") || n.includes("road")) ?? null);
       } catch {
@@ -234,7 +305,7 @@ export default function ConceptRenderings(props: Props) {
         if (!isCancelled()) setSiteBusy(false);
       }
     },
-    [lat, lng, props.address, lotSizeSqft],
+    [lat, lng, props.address, lotSizeSqft, state, city],
   );
 
   /**
@@ -299,10 +370,13 @@ export default function ConceptRenderings(props: Props) {
       try {
         const raw = localStorage.getItem(storageKey);
         if (raw) {
-          const saved = JSON.parse(raw) as { picks?: Partial<DesignPicks>; sb?: Partial<SetbackForm>; site?: SavedSite | null; riseManual?: boolean };
+          const saved = JSON.parse(raw) as { picks?: Partial<DesignPicks>; sb?: Partial<SetbackForm>; site?: SavedSite | null; riseManual?: boolean; rectangle?: boolean; face?: string | null; clearFt?: number };
           if (saved.picks) setPicks((p) => ({ ...p, ...saved.picks, ...(presetStyle ? { style: presetStyle } : {}) }));
           if (saved.site && Number.isFinite(saved.site.gx)) { savedSite = saved.site; setSite(saved.site); }
           if (saved.riseManual) setRiseManual(true);
+          if (saved.rectangle) setRectangle(true);
+          if (typeof saved.face === "string") setFace(saved.face);
+          if (typeof saved.clearFt === "number" && saved.clearFt >= 0) setClearFt(saved.clearFt);
           if (saved.sb) savedSb = { ...EMPTY_SETBACKS, ...saved.sb };
         }
       } catch {}
@@ -314,7 +388,8 @@ export default function ConceptRenderings(props: Props) {
         void loadSetbacks(() => cancelled);
       }
       // First visit for this address: measure the slope and street side.
-      if (!savedSite) void measureSite(true, () => cancelled);
+      // (Designs saved before parcel outlines existed are looked up again, keeping their street side.)
+      if (!savedSite || savedSite.ring === undefined || (savedSite.ring && savedSite.pipes === undefined)) void measureSite(!savedSite, () => cancelled);
       try {
         const res = await fetch(`/api/render?property=${encodeURIComponent(propertyKey)}`, { cache: "no-store" });
         const data = (await res.json()) as { enabled?: boolean; renders?: RenderMeta[] };
@@ -360,23 +435,23 @@ export default function ConceptRenderings(props: Props) {
   useEffect(() => {
     if (!hydrated.current) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify({ picks, sb, site, riseManual }));
+      localStorage.setItem(storageKey, JSON.stringify({ picks, sb, site, riseManual, rectangle, face, clearFt }));
     } catch {}
-  }, [picks, sb, site, riseManual, storageKey]);
+  }, [picks, sb, site, riseManual, rectangle, face, clearFt, storageKey]);
 
   const setbacks = useMemo(() => toSetbacks(sb), [sb]);
   const setbacksReady = setbacks !== null;
   const plan = useMemo(() => (setbacks ? computeSitePlan(picks, setbacks, { lotSqft: lotSizeSqft || null }) : null), [picks, setbacks, lotSizeSqft]);
-  const svg = useMemo(() => (plan ? sitePlanSvg(plan, picks) : ""), [plan, picks]);
+  const svg = useMemo(() => (plan ? sitePlanSvg(plan, picks, { setbacks }) : ""), [plan, picks, setbacks]);
   const views = viewsFor(picks);
 
   // Turning the lot or resizing it changes what "left to right" means, so the
   // measured slope is re-expressed (unless the user typed their own).
-  const LOT_KEYS: (keyof DesignPicks)[] = ["frontSide", "frontageFt", "depthFt"];
+  const LOT_KEYS: (keyof DesignPicks)[] = ["frontSide", "frontageFt", "depthFt", "frontStreetName"];
   const set = <K extends keyof DesignPicks>(k: K, v: DesignPicks[K]) =>
     setPicks((p) => {
       const next = { ...p, [k]: v };
-      return LOT_KEYS.includes(k) && !riseManual ? withMeasuredSlope(next, site) : next;
+      return LOT_KEYS.includes(k) ? applySite(next, site, { keepRise: riseManual, rectangle, face, clearFt }) : next;
     });
   const setNum = (k: "targetSqft" | "frontageFt" | "depthFt") => (e: React.ChangeEvent<HTMLInputElement>) => {
     const n = Number(e.target.value);
@@ -393,8 +468,25 @@ export default function ConceptRenderings(props: Props) {
   };
   const useMeasured = () => {
     setRiseManual(false);
-    setPicks((p) => withMeasuredSlope(p, site));
+    setPicks((p) => applySite(p, site, { keepRise: false, rectangle, face, clearFt }));
   };
+  const chooseFace = (name: string) => {
+    setFace(name);
+    setPicks((p) => applySite(p, site, { keepRise: riseManual, rectangle, face: name, clearFt }));
+  };
+  const chooseClear = (ft: number) => {
+    const v = Math.max(0, Math.min(50, ft));
+    setClearFt(v);
+    setPicks((p) => applySite(p, site, { keepRise: riseManual, rectangle, face, clearFt: v }));
+  };
+  const setOutline = (useRectangle: boolean) => {
+    setRectangle(useRectangle);
+    setPicks((p) => applySite(p, site, { keepRise: riseManual, rectangle: useRectangle, face, clearFt }));
+  };
+  const hasOutline = Boolean(site?.ring && site.ring.length >= 3);
+  const outlined = hasOutline && !rectangle;
+  const faceChoices = useMemo(() => (site?.ring ? frontChoices(site.ring, site.ringStreets ?? []) : []), [site]);
+  const pipeCount = site?.pipes?.length ?? 0;
   const setSbField = (k: keyof SetbackForm) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setSb((s) => ({ ...s, [k]: e.target.value }));
     setSbSource("saved");
@@ -572,21 +664,48 @@ export default function ConceptRenderings(props: Props) {
           </label>
           <label>
             <span className={labelCls}>Lot frontage ft</span>
-            <input type="number" min={20} value={picks.frontageFt} onChange={setNum("frontageFt")} className={inputCls} />
+            <input type="number" min={20} value={picks.frontageFt} onChange={setNum("frontageFt")} disabled={outlined} title={outlined ? "Set by the parcel outline" : undefined} className={`${inputCls} disabled:opacity-60`} />
           </label>
           <label>
             <span className={labelCls}>Lot depth ft</span>
-            <input type="number" min={30} value={picks.depthFt} onChange={setNum("depthFt")} className={inputCls} />
+            <input type="number" min={30} value={picks.depthFt} onChange={setNum("depthFt")} disabled={outlined} title={outlined ? "Set by the parcel outline" : undefined} className={`${inputCls} disabled:opacity-60`} />
           </label>
           <label>
             <span className={labelCls}>Front street is to the</span>
-            <select value={picks.frontSide} onChange={(e) => set("frontSide", e.target.value as DesignPicks["frontSide"])} className={inputCls}>
+            <select value={picks.frontSide} onChange={(e) => set("frontSide", e.target.value as DesignPicks["frontSide"])} disabled={outlined && faceChoices.length > 0} title={outlined ? "Set by the street the house faces" : undefined} className={`${inputCls} disabled:opacity-60`}>
               <option value="N">North</option>
               <option value="E">East</option>
               <option value="S">South</option>
               <option value="W">West</option>
             </select>
           </label>
+          {hasOutline && (
+            <label>
+              <span className={labelCls}>Lot outline</span>
+              <select value={rectangle ? "rect" : "real"} onChange={(e) => setOutline(e.target.value === "rect")} className={inputCls}>
+                <option value="real">Real parcel shape</option>
+                <option value="rect">Simple rectangle</option>
+              </select>
+            </label>
+          )}
+          {outlined && faceChoices.length > 1 && (
+            <label className="col-span-2">
+              <span className={labelCls}>House faces</span>
+              <select value={picks.frontStreetName} onChange={(e) => chooseFace(e.target.value)} className={inputCls}>
+                {faceChoices.map((c) => {
+                  const mine = normalizeStreet(c.name) === normalizeStreet(streetFromAddress(props.address));
+                  const label = mine ? streetFromAddress(props.address) || c.name : c.name;
+                  return <option key={c.name} value={label}>{label} ({c.lengthFt} ft of frontage)</option>;
+                })}
+              </select>
+            </label>
+          )}
+          {outlined && pipeCount > 0 && (
+            <label>
+              <span className={labelCls}>Keep clear of city pipes, ft each side</span>
+              <input type="number" min={0} max={50} step={1} value={clearFt} onChange={(e) => chooseClear(Number(e.target.value) || 0)} className={inputCls} />
+            </label>
+          )}
           <label>
             <span className={labelCls}>Street setting</span>
             <select value={picks.streetSetting} onChange={(e) => set("streetSetting", e.target.value as DesignPicks["streetSetting"])} className={inputCls}>
@@ -597,17 +716,19 @@ export default function ConceptRenderings(props: Props) {
           </label>
           <label className="col-span-2">
             <span className={labelCls}>Front street name</span>
-            <input value={picks.frontStreetName} onChange={(e) => set("frontStreetName", e.target.value.slice(0, 60))} className={inputCls} />
+            <input value={picks.frontStreetName} onChange={(e) => set("frontStreetName", e.target.value.slice(0, 60))} disabled={outlined && faceChoices.length > 0} className={`${inputCls} disabled:opacity-60`} />
           </label>
           <label>
             <span className={labelCls}>Corner lot</span>
             <select
               value={picks.cornerLot ? "y" : "n"}
+              disabled={outlined}
+              title={outlined ? "Set by the parcel outline" : undefined}
               onChange={(e) => {
                 const corner = e.target.value === "y";
                 setPicks((p) => ({ ...p, cornerLot: corner, garageDoors: !corner && p.garageDoors === "side_street" ? "side_court" : p.garageDoors }));
               }}
-              className={inputCls}
+              className={`${inputCls} disabled:opacity-60`}
             >
               <option value="n">No</option>
               <option value="y">Yes</option>
@@ -651,6 +772,14 @@ export default function ConceptRenderings(props: Props) {
             <>
               {riseManual ? "You set the slope by hand. " : `Measured from USGS elevation data: about a ${Math.round(site.slopePct)}% grade, uphill toward the ${COMPASS_8[Math.round(site.uphillBearing / 45) % 8]}. `}
               {site.streetMatched && site.streetSide ? `Road data puts ${site.streetName} on the ${SIDE_WORD[site.streetSide]} side${site.facingStreet ? `, with ${site.facingStreet} meeting it opposite the lot` : ""}. ` : "The street side couldn't be confirmed from road data, so check it above. "}
+              {outlined
+                ? `The lot is drawn from its recorded outline (${site.parcelSource}). `
+                : hasOutline ? "" : site.ring === null ? "No parcel outline is available for this address yet, so the lot is drawn as a rectangle from the frontage and depth above. " : ""}
+              {outlined && site.pipes !== undefined
+                ? pipeCount > 0
+                  ? `The city's utility map shows ${pipeCount} main${pipeCount > 1 ? "s" : ""} crossing the lot (${[...new Set(site.pipes.map((x) => `${x.diameterIn ? `${x.diameterIn}" ` : ""}${x.kind}`))].join(", ")}); the house is kept clear of them. `
+                  : pipesCovered(city ?? "", state) ? "The city's utility map shows no mains crossing the lot. " : "Utility mains and easements aren't checked for this city yet. "
+                : ""}
               {riseManual && <button onClick={useMeasured} className="font-semibold text-blue-600 dark:text-blue-400 hover:underline">Use the measured slope</button>}
               {!riseManual && <button onClick={() => void measureSite(false)} className="font-semibold text-blue-600 dark:text-blue-400 hover:underline">Re-measure</button>}
             </>
@@ -704,7 +833,8 @@ export default function ConceptRenderings(props: Props) {
               </p>
             ))}
             <p className="mt-1.5 text-[11px] text-gray-400">
-              Dashed line = setback envelope. Red numbers = camera positions for the views below. The plan assumes a rectangular lot.
+              Dashed line = setback envelope. Red numbers = camera positions for the views below.{" "}
+              {plan.shape ? "The lot is drawn from its recorded parcel outline; the house is a simple rectangle placed inside the setbacks." : "The plan assumes a rectangular lot."}
             </p>
           </div>
 
