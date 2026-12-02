@@ -73,6 +73,13 @@ export const FRONT_LABELS: Record<FrontId, string> = {
 };
 
 export type Compass = "N" | "E" | "S" | "W";
+export const STREET_SETTINGS = ["midblock", "tee", "culdesac"] as const;
+export type StreetSetting = (typeof STREET_SETTINGS)[number];
+export const STREET_SETTING_LABELS: Record<StreetSetting, string> = {
+  midblock: "Along a through street",
+  tee: "Facing a T-junction",
+  culdesac: "On a cul-de-sac",
+};
 export type GarageDoors = "front" | "side_court" | "side_street";
 
 /** The handful of choices a person makes; everything else is derived. */
@@ -102,7 +109,17 @@ export interface DesignPicks {
   /** Side street position as seen from the front street, corner lots only. */
   sideStreetOn: "left" | "right";
   sideStreetName: string;
+  /** Derived from the two rises below; kept for older saved designs. */
   terrain: "flat" | "gentle" | "steep";
+  /** Ground rise from the lot's LEFT edge to its RIGHT edge, ft, standing in
+   *  the front street facing the house (+ = right is higher, − = left is higher). */
+  crossRiseFt: number;
+  /** Ground rise from the street to the rear lot line, ft (+ = back is higher). */
+  depthRiseFt: number;
+  /** Where the lot sits on its street. "tee" = another street ends opposite the house. */
+  streetSetting: StreetSetting;
+  /** Name of the street that meets the front street opposite the house (tee only). */
+  facingStreetName: string;
   /** Free-text extras ("reflecting pool in the entry court"). */
   notes: string;
 }

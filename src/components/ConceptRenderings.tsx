@@ -23,6 +23,8 @@ import {
   FRONT_LABELS,
   ROOF_IDS,
   ROOF_LABELS,
+  STREET_SETTINGS,
+  STREET_SETTING_LABELS,
   VIEW_LABELS,
   streetFromAddress,
   type DesignPicks,
@@ -31,6 +33,7 @@ import {
   type StyleId,
   type ViewId,
 } from "@/lib/render/types";
+import { classifyTerrain, slopeAcrossLot, type SiteContext } from "@/lib/render/terrain";
 import type { ZoningAnswer } from "@/lib/research/service";
 
 interface Props {
@@ -41,6 +44,9 @@ interface Props {
   county: string;
   zoningCode: string;
   lotSizeSqft: number;
+  /** Map position of the house, for measuring the slope and finding the street side. */
+  lat?: number;
+  lng?: number;
   /** Build size from the current plan, when there is one. */
   suggestedSqft?: number;
   /** Told whenever the saved renderings for this property change. */
@@ -94,8 +100,34 @@ function defaultPicks(p: Props): DesignPicks {
     sideStreetOn: "right",
     sideStreetName: "",
     terrain: "flat",
+    crossRiseFt: 0,
+    depthRiseFt: 0,
+    streetSetting: "midblock",
+    facingStreetName: "",
     notes: "",
   };
+}
+
+/** What the site lookup found, kept with the design so it isn't fetched again. */
+interface SavedSite {
+  gx: number;
+  gy: number;
+  slopePct: number;
+  uphillBearing: number;
+  streetSide?: DesignPicks["frontSide"];
+  streetName?: string;
+  streetMatched?: boolean;
+  facingStreet?: string | null;
+}
+
+const COMPASS_8 = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+const SIDE_WORD: Record<DesignPicks["frontSide"], string> = { N: "north", E: "east", S: "south", W: "west" };
+
+/** Re-express the measured slope for the lot as currently described. */
+function withMeasuredSlope(p: DesignPicks, site: SavedSite | null): DesignPicks {
+  if (!site) return p;
+  const s = slopeAcrossLot(site, p.frontSide, p.frontageFt, p.depthFt);
+  return { ...p, ...s, terrain: classifyTerrain(s.crossRiseFt, s.depthRiseFt, p.frontageFt, p.depthFt) };
 }
 
 function toSetbacks(f: SetbackForm): PlanSetbacks | null {
@@ -137,7 +169,7 @@ async function svgToPngDataUrl(svg: string): Promise<string> {
 }
 
 export default function ConceptRenderings(props: Props) {
-  const { propertyKey, city, state, county, zoningCode, lotSizeSqft, onRenders, presetStyle } = props;
+  const { propertyKey, city, state, county, zoningCode, lotSizeSqft, onRenders, presetStyle, lat, lng } = props;
   const storageKey = `landmath-design-${propertyKey}`;
 
   // A style tapped on the entry card wins over the default and over a saved design's style.
@@ -147,6 +179,12 @@ export default function ConceptRenderings(props: Props) {
   /** Zoning research for the setbacks is running (started here or by someone else). */
   const [researching, setResearching] = useState(false);
   const [researchNote, setResearchNote] = useState<string | null>(null);
+  /** Measured slope and street side for this address (USGS + Census). */
+  const [site, setSite] = useState<SavedSite | null>(null);
+  const [siteBusy, setSiteBusy] = useState(false);
+  const [siteNote, setSiteNote] = useState<string | null>(null);
+  /** The user typed the slope in, so lot edits no longer overwrite it. */
+  const [riseManual, setRiseManual] = useState(false);
   const [renders, setRenders] = useState<RenderMeta[]>([]);
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [busyView, setBusyView] = useState<ViewId | null>(null);
@@ -155,6 +193,49 @@ export default function ConceptRenderings(props: Props) {
   /** Index into `renders` of the picture shown full-screen, or null. */
   const [zoom, setZoom] = useState<number | null>(null);
   const hydrated = useRef(false);
+
+  /**
+   * Measure the ground and find the street side. `first` = nothing saved for
+   * this address yet, so the answer also sets the street side and T-junction.
+   */
+  const measureSite = useCallback(
+    async (first: boolean, isCancelled: () => boolean = () => false) => {
+      if (typeof lat !== "number" || typeof lng !== "number") return;
+      setSiteBusy(true);
+      setSiteNote(null);
+      try {
+        const q = new URLSearchParams({ lat: lat.toFixed(6), lng: lng.toFixed(6), street: streetFromAddress(props.address), frontage: String(guessLotDims(lotSizeSqft || 8000).frontageFt) });
+        const res = await fetch(`/api/terrain?${q}`);
+        const data = (await res.json()) as SiteContext & { error?: string };
+        if (isCancelled()) return;
+        if (!res.ok || !data.ground) {
+          setSiteNote(data.error ?? data.notes?.[0] ?? "Couldn't measure the slope here. Enter it by hand if the lot isn't flat.");
+          return;
+        }
+        const next: SavedSite = {
+          gx: data.ground.gx, gy: data.ground.gy, slopePct: data.ground.slopePct, uphillBearing: data.ground.uphillBearing,
+          streetSide: data.street?.frontSide, streetName: data.street?.name, streetMatched: data.street?.matched,
+          facingStreet: data.street?.facingStreet ?? null,
+        };
+        setSite(next);
+        setRiseManual(false);
+        setPicks((p) => {
+          let q2 = p;
+          if (first && data.street?.matched) {
+            q2 = { ...q2, frontSide: data.street.frontSide };
+            if (data.street.facingStreet) q2 = { ...q2, streetSetting: "tee", facingStreetName: data.street.facingStreet };
+          }
+          return withMeasuredSlope(q2, next);
+        });
+        if (!data.street) setSiteNote(data.notes?.find((n) => n.includes("street") || n.includes("road")) ?? null);
+      } catch {
+        if (!isCancelled()) setSiteNote("Couldn't reach the elevation service. Enter the slope by hand if the lot isn't flat.");
+      } finally {
+        if (!isCancelled()) setSiteBusy(false);
+      }
+    },
+    [lat, lng, props.address, lotSizeSqft],
+  );
 
   /**
    * Setbacks from the shared zoning cache. When this district has never been
@@ -214,11 +295,14 @@ export default function ConceptRenderings(props: Props) {
     let cancelled = false;
     (async () => {
       let savedSb: SetbackForm | null = null;
+      let savedSite: SavedSite | null = null;
       try {
         const raw = localStorage.getItem(storageKey);
         if (raw) {
-          const saved = JSON.parse(raw) as { picks?: Partial<DesignPicks>; sb?: Partial<SetbackForm> };
+          const saved = JSON.parse(raw) as { picks?: Partial<DesignPicks>; sb?: Partial<SetbackForm>; site?: SavedSite | null; riseManual?: boolean };
           if (saved.picks) setPicks((p) => ({ ...p, ...saved.picks, ...(presetStyle ? { style: presetStyle } : {}) }));
+          if (saved.site && Number.isFinite(saved.site.gx)) { savedSite = saved.site; setSite(saved.site); }
+          if (saved.riseManual) setRiseManual(true);
           if (saved.sb) savedSb = { ...EMPTY_SETBACKS, ...saved.sb };
         }
       } catch {}
@@ -229,6 +313,8 @@ export default function ConceptRenderings(props: Props) {
         // Don't block the rest of the studio on this — it can take a minute.
         void loadSetbacks(() => cancelled);
       }
+      // First visit for this address: measure the slope and street side.
+      if (!savedSite) void measureSite(true, () => cancelled);
       try {
         const res = await fetch(`/api/render?property=${encodeURIComponent(propertyKey)}`, { cache: "no-store" });
         const data = (await res.json()) as { enabled?: boolean; renders?: RenderMeta[] };
@@ -246,7 +332,7 @@ export default function ConceptRenderings(props: Props) {
     };
     // presetStyle is read once, when the studio opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageKey, propertyKey, zoningCode, loadSetbacks]);
+  }, [storageKey, propertyKey, zoningCode, loadSetbacks, measureSite]);
 
   // Full-screen viewer: Esc closes, arrows step through the saved pictures.
   useEffect(() => {
@@ -274,9 +360,9 @@ export default function ConceptRenderings(props: Props) {
   useEffect(() => {
     if (!hydrated.current) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify({ picks, sb }));
+      localStorage.setItem(storageKey, JSON.stringify({ picks, sb, site, riseManual }));
     } catch {}
-  }, [picks, sb, storageKey]);
+  }, [picks, sb, site, riseManual, storageKey]);
 
   const setbacks = useMemo(() => toSetbacks(sb), [sb]);
   const setbacksReady = setbacks !== null;
@@ -284,10 +370,30 @@ export default function ConceptRenderings(props: Props) {
   const svg = useMemo(() => (plan ? sitePlanSvg(plan, picks) : ""), [plan, picks]);
   const views = viewsFor(picks);
 
-  const set = <K extends keyof DesignPicks>(k: K, v: DesignPicks[K]) => setPicks((p) => ({ ...p, [k]: v }));
+  // Turning the lot or resizing it changes what "left to right" means, so the
+  // measured slope is re-expressed (unless the user typed their own).
+  const LOT_KEYS: (keyof DesignPicks)[] = ["frontSide", "frontageFt", "depthFt"];
+  const set = <K extends keyof DesignPicks>(k: K, v: DesignPicks[K]) =>
+    setPicks((p) => {
+      const next = { ...p, [k]: v };
+      return LOT_KEYS.includes(k) && !riseManual ? withMeasuredSlope(next, site) : next;
+    });
   const setNum = (k: "targetSqft" | "frontageFt" | "depthFt") => (e: React.ChangeEvent<HTMLInputElement>) => {
     const n = Number(e.target.value);
     if (Number.isFinite(n)) set(k, n);
+  };
+  const setRise = (k: "crossRiseFt" | "depthRiseFt") => (e: React.ChangeEvent<HTMLInputElement>) => {
+    const n = e.target.value.trim() === "" ? 0 : Number(e.target.value);
+    if (!Number.isFinite(n)) return;
+    setRiseManual(true);
+    setPicks((p) => {
+      const next = { ...p, [k]: Math.max(-150, Math.min(150, n)) };
+      return { ...next, terrain: classifyTerrain(next.crossRiseFt, next.depthRiseFt, next.frontageFt, next.depthFt) };
+    });
+  };
+  const useMeasured = () => {
+    setRiseManual(false);
+    setPicks((p) => withMeasuredSlope(p, site));
   };
   const setSbField = (k: keyof SetbackForm) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setSb((s) => ({ ...s, [k]: e.target.value }));
@@ -482,11 +588,11 @@ export default function ConceptRenderings(props: Props) {
             </select>
           </label>
           <label>
-            <span className={labelCls}>Terrain</span>
-            <select value={picks.terrain} onChange={(e) => set("terrain", e.target.value as DesignPicks["terrain"])} className={inputCls}>
-              <option value="flat">Flat</option>
-              <option value="gentle">Gentle slope</option>
-              <option value="steep">Noticeable slope</option>
+            <span className={labelCls}>Street setting</span>
+            <select value={picks.streetSetting} onChange={(e) => set("streetSetting", e.target.value as DesignPicks["streetSetting"])} className={inputCls}>
+              {STREET_SETTINGS.map((id) => (
+                <option key={id} value={id}>{STREET_SETTING_LABELS[id]}</option>
+              ))}
             </select>
           </label>
           <label className="col-span-2">
@@ -507,6 +613,20 @@ export default function ConceptRenderings(props: Props) {
               <option value="y">Yes</option>
             </select>
           </label>
+          {picks.streetSetting === "tee" && (
+            <label className="col-span-2">
+              <span className={labelCls}>Street that ends opposite the house</span>
+              <input value={picks.facingStreetName} onChange={(e) => set("facingStreetName", e.target.value.slice(0, 60))} className={inputCls} />
+            </label>
+          )}
+          <label>
+            <span className={labelCls}>Ground rises left → right, ft</span>
+            <input type="number" step={0.5} value={picks.crossRiseFt} onChange={setRise("crossRiseFt")} className={inputCls} />
+          </label>
+          <label>
+            <span className={labelCls}>Ground rises street → back, ft</span>
+            <input type="number" step={0.5} value={picks.depthRiseFt} onChange={setRise("depthRiseFt")} className={inputCls} />
+          </label>
           {picks.cornerLot && (
             <>
               <label>
@@ -523,6 +643,27 @@ export default function ConceptRenderings(props: Props) {
             </>
           )}
         </div>
+        <p className="mt-2 text-[11px] leading-relaxed text-gray-500 dark:text-slate-400">
+          Left and right are as you stand in the street facing the house. A minus number means the ground falls instead.{" "}
+          {siteBusy ? (
+            <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400"><Loader2 size={11} className="animate-spin" /> Measuring the slope and street side…</span>
+          ) : site ? (
+            <>
+              {riseManual ? "You set the slope by hand. " : `Measured from USGS elevation data: about a ${Math.round(site.slopePct)}% grade, uphill toward the ${COMPASS_8[Math.round(site.uphillBearing / 45) % 8]}. `}
+              {site.streetMatched && site.streetSide ? `Road data puts ${site.streetName} on the ${SIDE_WORD[site.streetSide]} side${site.facingStreet ? `, with ${site.facingStreet} meeting it opposite the lot` : ""}. ` : "The street side couldn't be confirmed from road data, so check it above. "}
+              {riseManual && <button onClick={useMeasured} className="font-semibold text-blue-600 dark:text-blue-400 hover:underline">Use the measured slope</button>}
+              {!riseManual && <button onClick={() => void measureSite(false)} className="font-semibold text-blue-600 dark:text-blue-400 hover:underline">Re-measure</button>}
+            </>
+          ) : typeof lat === "number" && typeof lng === "number" ? (
+            <>
+              {siteNote ?? "The slope hasn't been measured yet."}{" "}
+              <button onClick={() => void measureSite(true)} className="font-semibold text-blue-600 dark:text-blue-400 hover:underline">Measure it</button>
+            </>
+          ) : (
+            "This property has no map position, so the slope can't be measured. Enter it above if the lot isn't flat."
+          )}
+          {site && siteNote ? ` ${siteNote}` : ""}
+        </p>
       </div>
 
       {!plan && !researching && (

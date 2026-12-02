@@ -13,6 +13,7 @@ import { coercePicks, coerceSetbacks, createRender, designHash, isPngDataUrl, is
 import { computeSitePlan, guessLotDims, northRotation, sitePlanSvg } from "./site-plan";
 import { MemoryRenderStore, PostgresRenderStore } from "./store";
 import { streetFromAddress, type DesignPicks, type PlanSetbacks } from "./types";
+import { classifyTerrain, fitGround, gridOffsets, normalizeStreet, readStreets, slopeAcrossLot, type Road } from "./terrain";
 
 let passed = 0;
 let failed = 0;
@@ -246,6 +247,58 @@ async function main() {
     assert(list.length === 2 && list[0].view === "garden" && list[0].costUsd === null, "list is newest-first; unknown cost stays null");
     assert((await pg.countSince(new Date("2026-12-01T10:30:00Z"))) === 1 && (await pg.listByProperty("b|2")).length === 0, "countSince and per-property isolation");
     await db.close();
+  }
+
+
+  console.log("\n── Slope and street side ──");
+  {
+    // A plane rising 0.08 ft/ft to the east and 0.01 ft/ft to the north.
+    const samples = gridOffsets().map(([x, y]) => ({ x, y, z: 170 + 0.08 * x + 0.01 * y }));
+    const fit = fitGround(samples)!;
+    assert(Math.abs(fit.gx - 0.08) < 1e-6 && Math.abs(fit.gy - 0.01) < 1e-6, "plane fit recovers the gradient");
+    assert(Math.round(fit.slopePct) === 8 && fit.uphillBearing > 80 && fit.uphillBearing < 90 && fit.roughnessFt < 0.01, `8% grade, uphill just north of east (got ${fit.slopePct.toFixed(1)}%, ${fit.uphillBearing.toFixed(0)}°)`);
+    assert(fitGround(samples.slice(0, 3)) === null, "too few samples → no fit");
+    const south = slopeAcrossLot(fit, "S", 91, 137);
+    assert(south.crossRiseFt === 7.5 && south.depthRiseFt === 1.5, `street to the south: right (east) is 7.5 ft higher, back 1.5 ft higher (got ${south.crossRiseFt}, ${south.depthRiseFt})`);
+    const north = slopeAcrossLot(fit, "N", 91, 137);
+    assert(north.crossRiseFt === -7.5 && north.depthRiseFt === -1.5, "street to the north: the same ground reads the other way round");
+    const west = slopeAcrossLot(fit, "W", 91, 137);
+    assert(west.depthRiseFt === 11 && west.crossRiseFt === -1, `street to the west: rises 11 ft to the back (got ${west.depthRiseFt}, ${west.crossRiseFt})`);
+    assert(classifyTerrain(0.5, 1, 91, 137) === "flat" && classifyTerrain(7.5, 1.5, 91, 137) === "gentle" && classifyTerrain(14, 10, 91, 137) === "steep", "terrain class from the rises");
+
+    assert(normalizeStreet("Northeast 26th Street") === normalizeStreet("NE 26th St"), "street names compare across spellings");
+    // Road lines as the Census has them around 10728 NE 26th St, Bellevue (ft from the house).
+    const roads: Road[] = [
+      { name: "NE 25th St", path: [[-1002, -384], [-18, -378]] },
+      { name: "NE 26th St", path: [[-1192, -119], [-313, -92], [-21, -93], [61, -104]] },
+      { name: "108th Ave NE", path: [[-17, -665], [-18, -378], [-21, -93], [23, -71], [83, -20], [107, 53], [110, 476]] },
+      { name: "NE 27th St", path: [[-417, 210], [-263, 210]] },
+    ];
+    const st = readStreets(roads, "Northeast 26th Street", 91)!;
+    assert(st.frontSide === "S" && st.matched && st.distanceFt > 80 && st.distanceFt < 110, `front street found to the south (got ${st.frontSide}, ${st.distanceFt} ft)`);
+    assert(st.facingStreet === "108th Ave NE", `T-junction: 108th Ave NE meets it opposite the lot (got ${st.facingStreet})`);
+    const plain = readStreets([roads[1], { name: "Cross St", path: [[400, -600], [400, 600]] }], "NE 26th St", 91)!;
+    assert(plain.facingStreet === null, "a cross street a block away is not a T-junction");
+    const corner = readStreets([{ name: "NE 26th St", path: [[-600, -95], [600, -95]] }, { name: "Side Ave", path: [[72, -600], [72, 600]] }], "NE 26th St", 91)!;
+    assert(corner.facingStreet === null, "a corner lot's side street is not a T-junction");
+    const unnamed = readStreets(roads, "Elm Street", 91)!;
+    assert(!unnamed.matched, "unknown street name → nearest road, flagged as unconfirmed");
+
+    const sloped = coercePicks({ ...PICKS_7611, crossRiseFt: 9.2, depthRiseFt: -6, streetSetting: "tee", facingStreetName: "108th Ave NE" });
+    assert(sloped.crossRiseFt === 9 && sloped.depthRiseFt === -6 && sloped.terrain !== "flat" && sloped.streetSetting === "tee", "picks keep the rises (rounded to ½ ft) and derive the terrain class");
+    assert(coercePicks({ terrain: "gentle" }).terrain === "gentle" && coercePicks({}).crossRiseFt === 0 && coercePicks({ crossRiseFt: 9999 }).crossRiseFt === 150, "older designs keep their terrain class; rises default to 0 and are clamped");
+    const plan = computeSitePlan(sloped, SB_7611, {});
+    const arrival = buildBrief("arrival", sloped, plan, { hasPlanImage: true, hasReferenceRender: false });
+    assert(arrival.includes("climbs from left to right") && arrival.includes("about 9 feet higher") && !arrival.includes("flat and level"), "arrival brief: street climbs to the right, 9 ft, no 'flat' line");
+    assert(arrival.includes("falls away from") && arrival.includes("T-junction") && arrival.includes("108th Ave NE"), "arrival brief: falls to the back, T-junction named");
+    const garden = buildBrief("garden", sloped, plan, { hasPlanImage: true, hasReferenceRender: false });
+    assert(garden.includes("ground on the left of this view is about 9 feet higher") && !garden.includes("T-junction"), "rear-garden brief: sides swap, no junction");
+    const flatBrief = buildBrief("arrival", PICKS_7611, computeSitePlan(PICKS_7611, SB_7611, {}), { hasPlanImage: true, hasReferenceRender: false });
+    assert(flatBrief.includes("flat and level") && !flatBrief.includes("NOT FLAT"), "a level lot still gets the flat-site line");
+    assert(plan.warnings.some((w) => w.includes("ground rises") && w.includes("lower level")), "plan warns about the slope and suggests a lower level");
+    const svgSloped = sitePlanSvg(plan, sloped);
+    assert(svgSloped.includes("uphill: 9 ft higher on the right") && svgSloped.includes("6 ft higher at the street"), "plan drawing shows both slope arrows");
+    assert(designHash(sloped, SB_7611) !== designHash(PICKS_7611, SB_7611), "a different slope is a different design");
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

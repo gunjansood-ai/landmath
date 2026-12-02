@@ -12,11 +12,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { buildBrief, viewsFor } from "./brief";
 import { generateImage, RenderError, type FetchLike } from "./openai";
 import { computeSitePlan } from "./site-plan";
+import { classifyTerrain } from "./terrain";
 import { getRenderStore, type RenderStore } from "./store";
 import {
   clamp,
   FRONT_IDS,
   ROOF_IDS,
+  STREET_SETTINGS,
   STYLE_IDS,
   VIEW_IDS,
   type DesignPicks,
@@ -56,6 +58,18 @@ export function coercePicks(raw: unknown): DesignPicks {
   const cornerLot = o.cornerLot === true;
   let garageDoors = oneOf(o.garageDoors, ["front", "side_court", "side_street"] as const, "front");
   if (garageDoors === "side_street" && !cornerLot) garageDoors = "side_court";
+  const frontageFt = numIn(o.frontageFt, 20, 2000, 80);
+  const depthFt = numIn(o.depthFt, 30, 3000, 120);
+  const rise = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(-150, Math.min(150, Math.round(n * 2) / 2)) : 0;
+  };
+  const crossRiseFt = rise(o.crossRiseFt);
+  const depthRiseFt = rise(o.depthRiseFt);
+  // Measured rises decide the terrain class; older designs only carry the class.
+  const terrain = crossRiseFt !== 0 || depthRiseFt !== 0
+    ? classifyTerrain(crossRiseFt, depthRiseFt, frontageFt, depthFt)
+    : oneOf(o.terrain, ["flat", "gentle", "steep"] as const, "flat");
   return {
     style: oneOf(o.style, STYLE_IDS, "nw_midcentury") as StyleId,
     roof: oneOf(o.roof, ROOF_IDS, "auto"),
@@ -65,14 +79,18 @@ export function coercePicks(raw: unknown): DesignPicks {
     targetSqft: Math.round(numIn(o.targetSqft, 600, 30_000, 3500)),
     garageBays: oneOf(Number(o.garageBays), [0, 2, 3] as const, 2),
     garageDoors,
-    frontageFt: numIn(o.frontageFt, 20, 2000, 80),
-    depthFt: numIn(o.depthFt, 30, 3000, 120),
+    frontageFt,
+    depthFt,
     frontSide: oneOf(o.frontSide, ["N", "E", "S", "W"] as const, "S"),
     frontStreetName: text(o.frontStreetName, 60),
     cornerLot,
     sideStreetOn: oneOf(o.sideStreetOn, ["left", "right"] as const, "right"),
     sideStreetName: text(o.sideStreetName, 60),
-    terrain: oneOf(o.terrain, ["flat", "gentle", "steep"] as const, "flat"),
+    terrain,
+    crossRiseFt,
+    depthRiseFt,
+    streetSetting: oneOf(o.streetSetting, STREET_SETTINGS, "midblock"),
+    facingStreetName: text(o.facingStreetName, 60),
     notes: text(o.notes, 300),
   };
 }

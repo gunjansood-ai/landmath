@@ -25,6 +25,7 @@ import {
   type StyleId,
   type ViewId,
 } from "./types";
+import { LEVEL_FT } from "./terrain";
 
 const STYLE_BRIEF: Record<StyleId, { look: string; roof: string }> = {
   nw_midcentury: {
@@ -90,14 +91,91 @@ function carLengths(feet: number): string {
   return `about ${n} car length${n === 1 ? "" : "s"}`;
 }
 
-function terrainLine(p: DesignPicks): string {
-  if (p.terrain === "flat") {
-    return "The site and both streets are flat and level. This is NOT a hillside and NOT a view lot — do not add slopes, retaining walls or a raised podium.";
+const abs = Math.abs;
+const feet = (n: number) => `about ${Math.max(1, Math.round(abs(n)))} feet`;
+
+/**
+ * How the ground lies, in words the image model can draw. Left and right are
+ * as seen by the camera of THIS view: the rear-garden camera looks the other
+ * way, so the sides swap.
+ */
+export function terrainLines(view: ViewId, p: DesignPicks, plan: SitePlan): string[] {
+  const cross = p.crossRiseFt ?? 0;
+  const depth = p.depthRiseFt ?? 0;
+  const front = p.frontStreetName || "the front street";
+  const hasCross = abs(cross) >= LEVEL_FT;
+  const hasDepth = abs(depth) >= LEVEL_FT;
+
+  if (!hasCross && !hasDepth) {
+    if (p.terrain === "gentle") return ["The site slopes only gently (a few feet across the lot). Do not exaggerate it into a hillside."];
+    if (p.terrain === "steep") return ["The site slopes noticeably; the house steps with the grade. Keep the slope believable, not dramatic."];
+    return ["The site and the street are flat and level. This is NOT a hillside and NOT a view lot — do not add slopes, retaining walls or a raised podium."];
   }
-  if (p.terrain === "gentle") {
-    return "The site slopes only gently (a few feet across the lot). Do not exaggerate it into a hillside.";
+
+  const lines: string[] = ["THE GROUND IS NOT FLAT — show the real slope, measured from elevation data:"];
+  if (hasCross) {
+    // As seen from the front street; flipped for the camera in the rear garden.
+    const fromStreetHigh = cross > 0 ? "right" : "left";
+    const high = view === "garden" ? (fromStreetHigh === "right" ? "left" : "right") : fromStreetHigh;
+    const low = high === "right" ? "left" : "right";
+    const pct = Math.round((abs(cross) / Math.max(1, plan.lot.w)) * 100);
+    if (view === "garden") {
+      lines.push(
+        `The lot slopes sideways: the ground on the ${high} of this view is ${feet(cross)} higher than on the ${low}. The garden and terrace follow it with a low step or retaining edge; the house floors stay level, so more wall shows at the ${low} end.`,
+      );
+    } else if (view === "side_street") {
+      lines.push(`${front} and the lot slope along the front by ${feet(cross)} from one side of the lot to the other; the house floors stay level, so its base meets the ground at different heights.`);
+    } else {
+      lines.push(
+        `${front} climbs from ${low} to ${high} past the lot: the ground at the ${high}-hand side of the lot is ${feet(cross)} higher than at the ${low}-hand side (roughly a ${pct}% grade along the street).`,
+        `Draw it honestly: the road, kerb and sidewalk visibly run uphill toward the ${high}; the front lawn tilts with them; the house keeps level floors, so more foundation wall is exposed at the ${low} (downhill) end and the ${high} (uphill) end sits close to the ground. The neighbouring house on the ${high} sits higher, the one on the ${low} sits lower.`,
+      );
+      if (plan.garage && p.garageBays > 0 && p.garageDoors === "front") {
+        const garageSide = plan.garage.x < plan.house.x + plan.house.w / 2 ? "left" : "right";
+        lines.push(
+          garageSide === low
+            ? `The garage is at the downhill (${low}) end, so its floor is near street level and the driveway is short and close to level.`
+            : `The garage is at the uphill (${high}) end, so the driveway rises gently from the street to the doors.`,
+        );
+      }
+    }
   }
-  return "The site slopes noticeably; the house steps with the grade. Keep the slope believable, not dramatic.";
+  if (hasDepth) {
+    if (depth > 0) {
+      lines.push(
+        view === "garden"
+          ? `The lot rises from the street toward the back by ${feet(depth)}: the rear garden climbs away from the house toward the camera, which looks slightly down at the terrace.`
+          : `${hasCross ? "The lot also" : "The lot"} rises from ${front} toward the back by ${feet(depth)}: the house sits above the street, and the driveway and front walk climb up to it.`,
+      );
+    } else {
+      lines.push(
+        view === "garden"
+          ? `The lot falls away from the street toward the back by ${feet(depth)}: the rear elevation is taller than the front, with the lower part of the house exposed and opening onto the garden, which slopes down toward the camera.`
+          : `${hasCross ? "The lot also" : "The lot"} falls away from ${front} toward the back by ${feet(depth)}: from the street the house sits at or slightly below road level, so it reads lower than its full height.`,
+      );
+    }
+  }
+  lines.push(
+    p.terrain === "steep"
+      ? "This is a clearly sloping site, but keep it believable for a residential street — no cliffs, no stilts, no dramatic hillside."
+      : "Keep the slope modest and believable. Do NOT flatten the site, and do NOT exaggerate it into a hillside or view lot.",
+  );
+  return lines;
+}
+
+function settingLine(view: ViewId, p: DesignPicks): string | null {
+  const front = p.frontStreetName || "the front street";
+  if (p.streetSetting === "tee") {
+    const other = p.facingStreetName || "Another street";
+    if (view === "garden" || view === "side_street") return null;
+    return view === "aerial"
+      ? `The lot faces a T-junction: ${other} meets ${front} directly opposite the house and runs away from it. Show that junction in front of the lot.`
+      : `The lot faces a T-junction: ${other} ends at ${front} directly opposite the house, so the house is the view at the end of that street. The junction is behind the camera.`;
+  }
+  if (p.streetSetting === "culdesac") {
+    return view === "garden" ? null : `The lot is on a cul-de-sac: ${front} ends in a rounded turning circle in front of the house, with no through traffic.`;
+  }
+  return null;
 }
 
 function garageLines(p: DesignPicks, plan: SitePlan): string[] {
@@ -170,7 +248,8 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     "",
     "SITE",
     `A ${picks.cornerLot ? "corner " : ""}residential lot ${ft(plan.lot.w)} wide by ${ft(plan.lot.d)} deep in a quiet, leafy suburban street. ${front} runs along the front of the lot.${picks.cornerLot ? ` ${picks.sideStreetName || "A side street"} runs along the ${picks.sideStreetOn} side.` : ""}`,
-    terrainLine(picks),
+    ...(settingLine(view, picks) ? [settingLine(view, picks)!] : []),
+    ...terrainLines(view, picks, plan),
     `The house sits ${ft(plan.house.y)} back from ${front} behind an open front lawn, with a ${ft(plan.lot.d - plan.house.y - plan.house.h)} deep rear garden.`,
     "",
     "MASSING — get the scale right",

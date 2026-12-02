@@ -813,8 +813,10 @@ export function checkFeasibility(
 // Calculate maximum buildable sqft based on lot and FAR
 function getMaxBuildableSqft(property: PropertyData, strategy: Strategy): number {
   const lotSize = property.lotSizeSqft;
-  const far = 0.5; // Default FAR for residential zones
-  const maxCoverage = 0.35;
+  // Researched limits for this lot when the page has them (see
+  // PropertyData.zoningLimits); otherwise the generic residential defaults.
+  const far = property.zoningLimits?.far ?? 0.5;
+  const maxCoverage = (property.zoningLimits?.coveragePct ?? 35) / 100;
   const maxFootprint = lotSize * maxCoverage;
 
   switch (strategy) {

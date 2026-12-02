@@ -28,6 +28,8 @@ interface Props {
   county: string;
   zoningCode: string;
   lotSizeSqft: number;
+  lat?: number;
+  lng?: number;
   suggestedSqft?: number;
 }
 

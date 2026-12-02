@@ -37,6 +37,8 @@ import DownloadReportButton from "@/components/DownloadReportButton";
 import FeasibilityReasoningModal from "@/components/FeasibilityReasoningModal";
 import ScenarioBoard from "@/components/ScenarioBoard";
 import ZoningRulesCard from "@/components/ZoningRulesCard";
+import { useZoning } from "@/lib/research/useZoning";
+import { resolveForLot } from "@/lib/research/resolve";
 import VisualizeEntry, { VISUALIZE_ANCHOR } from "@/components/VisualizeEntry";
 import type { OptimizerOverrides, ScenarioResult } from "@/lib/optimizer";
 import { loadProperty, geoFromAddress } from "@/lib/load-property";
@@ -1272,17 +1274,33 @@ export default function PropertyAnalysis() {
     setCostPerSqft(settings.customCostPerSqft[tier]);
   };
 
+  // Researched zoning for this district (cached for everyone; read live the
+  // first time). Feeds the size limits in BOTH engines below.
+  const zoning = useZoning({
+    state: property?.state, city: property?.city, county: property?.county,
+    zone: property?.zoningCode, lotSqft: property?.lotSizeSqft,
+  });
+  const zoningRecord = zoning.record;
+  const lotSqftForZoning = property?.lotSizeSqft ?? 0;
+  const zoningLimits = useMemo(() => {
+    if (!zoningRecord || !lotSqftForZoning) return null;
+    const rz = resolveForLot(zoningRecord, lotSqftForZoning);
+    if (rz.maxFAR == null && rz.maxLotCoveragePct == null && rz.maxHeightFt == null) return null;
+    return { far: rz.maxFAR, coveragePct: rz.maxLotCoveragePct, heightFt: rz.maxHeightFt };
+  }, [zoningRecord, lotSqftForZoning]);
+
   const effectiveProperty: PropertyData | null = useMemo(() => {
     if (!property) return null;
     const priceChanged = listPriceOverride !== undefined && listPriceOverride !== property.listingPrice;
     const hoaChanged = hoaOverride !== undefined && hoaOverride !== property.hoaMonthly;
-    if (!priceChanged && !hoaChanged) return property;
+    if (!priceChanged && !hoaChanged && !zoningLimits) return property;
     return {
       ...property,
       ...(priceChanged ? { listingPrice: listPriceOverride! } : {}),
       ...(hoaChanged ? { hoaMonthly: hoaOverride!, hoaKnown: true } : {}),
+      ...(zoningLimits ? { zoningLimits } : {}),
     };
-  }, [property, listPriceOverride, hoaOverride]);
+  }, [property, listPriceOverride, hoaOverride, zoningLimits]);
 
   // Only NON-default choices are stored — untouched fields keep following Settings.
   const currentPlan: PlanState = useMemo(() => {
@@ -1830,6 +1848,8 @@ export default function PropertyAnalysis() {
             onPlanIdChange={setPlanId}
             planSaved={planKey != null && !!savedPlans[planKey]?.planId}
             property={effectiveProperty}
+            zoning={zoning.record}
+            zoningResearching={zoning.researching}
             tier={qualityTier}
             costPerSqft={costPerSqft}
             financing={financing}
@@ -1855,6 +1875,8 @@ export default function PropertyAnalysis() {
             county={property.county}
             zoningCode={property.zoningCode}
             lotSizeSqft={property.lotSizeSqft}
+            lat={property.lat}
+            lng={property.lng}
             suggestedSqft={optimizerBest && optimizerBest.lots === 1 && optimizerBest.totalUnits === 1 ? optimizerBest.totalBuildSqft : undefined}
           />
         )}

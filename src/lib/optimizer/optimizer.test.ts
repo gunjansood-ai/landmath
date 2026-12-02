@@ -5,6 +5,7 @@
 import { optimizeProperty, computeEnvelope } from "./index";
 import { getDefaultBuildSqft, getDefaultSellPricePerSqft } from "@/lib/calculations";
 import type { PropertyData, FinancingConfig } from "@/store/useStore";
+import { emptyRules, type ZoningRecord } from "@/lib/research/types";
 
 let pass = 0;
 let fail = 0;
@@ -53,6 +54,42 @@ console.log("── Bellevue SR-3, 18,000 sqft lot ──");
   assert(report.scenarios.every((s) => s.citations.length > 0), "every scenario carries citations");
   console.log(`  scenarios: ${ids}`);
   console.log(`  BEST: ${report.best?.label} → profit $${report.best?.financials.profit.toLocaleString()} (conf ${report.best?.confidence})`);
+}
+
+console.log("── Researched limits feed the size (Bellevue SR-3, 12,466 sqft, FAR 0.46) ──");
+{
+  const p = makeProperty({ lotSizeSqft: 12466, listingPrice: 1900000, currentSqft: 2100 });
+  const rules = emptyRules();
+  rules.maxFAR = { value: 0.46, section: "LUC 20.20.010" };
+  rules.maxLotCoveragePct = { value: 35, section: "LUC 20.20.010" };
+  rules.maxHeightFt = { value: 35, section: "LUC 20.20.010" };
+  const record: ZoningRecord = {
+    key: "zoning|WA|BELLEVUE|SR3", state: "WA", city: "Bellevue", county: "King", zone: "SR-3",
+    rules, tier: "researched", confidence: 55, fieldsVerified: [], examples: [], conflicts: [],
+    corrections: [], sources: [], fetchedAt: new Date().toISOString(), origin: "research", schemaVersion: 1,
+  };
+  const sfr = (r: ReturnType<typeof optimizeProperty>) => r.all.find((s) => s.form === "sfr" && s.lots === 1 && s.exit === "sell");
+  const before = sfr(optimizeProperty(p, "premium", 300, financing));
+  const withZ = optimizeProperty(p, "premium", 300, financing, undefined, record);
+  const after = sfr(withZ);
+  const farCap = Math.round(12466 * 0.46);
+  assert(!!before && before.totalBuildSqft === 6233, `without research: FAR 0.5 → 6,233 sqft (got ${before?.totalBuildSqft})`);
+  assert(!!after && after.totalBuildSqft <= farCap, `with research: capped at ${farCap} sqft (got ${after?.totalBuildSqft})`);
+  assert(!!after && !!before && after.financials.revenue < before.financials.revenue, "smaller house → lower revenue");
+  assert(!!after && after.notes.some((n) => n.includes("floor-area limit") && n.includes("LUC 20.20.010")), "note names the FAR limit and its section");
+  assert(withZ.envelopeSummary.limits.source === "researched" && withZ.envelopeSummary.limits.far === 0.46, "summary reports researched FAR 0.46");
+  assert(withZ.envelopeSummary.maxBuildSqft === farCap, `summary max buildable ${farCap} (got ${withZ.envelopeSummary.maxBuildSqft})`);
+  const pinned = sfr(optimizeProperty(p, "premium", 300, financing, { sfrBuildSqft: 7000 }, record));
+  assert(!!pinned && pinned.totalBuildSqft <= farCap, `a pinned 7,000 sqft is still held to the FAR cap (got ${pinned?.totalBuildSqft})`);
+  assert(withZ.all.filter((s) => s.form !== "flip" && s.form !== "keep_dadu").every((s) => s.totalBuildSqft / s.lots <= Math.round((12466 / s.lots) * 0.46) * 1.2 + 1), "no new-build scenario exceeds the FAR budget");
+  // Legacy engine agrees when the page passes the same limits.
+  const legacy = getDefaultBuildSqft({ ...p, zoningLimits: { far: 0.46, coveragePct: 35, heightFt: 35 } }, "fresh_build");
+  assert(legacy === farCap, `legacy engine sizes to the same cap (got ${legacy})`);
+  assert(getDefaultBuildSqft(p, "fresh_build") === 6233, "legacy engine unchanged without limits");
+  // Unknown FAR in the record → falls back, never zero.
+  const noFar = { ...record, rules: { ...rules, maxFAR: { value: null } } };
+  const fb = sfr(optimizeProperty(p, "premium", 300, financing, undefined, noFar));
+  assert(!!fb && fb.totalBuildSqft === 6233, `no researched FAR → 0.5 assumption kept (got ${fb?.totalBuildSqft})`);
 }
 
 console.log("── Seattle NR3, 6,000 sqft lot ──");

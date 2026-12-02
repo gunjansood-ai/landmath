@@ -20,6 +20,7 @@ import {
   type Rect,
   type SitePlan,
 } from "./types";
+import { LEVEL_FT } from "./terrain";
 
 const BAY_W = 12; // ft of garage width per car
 const GARAGE_D = 23; // ft garage depth
@@ -196,6 +197,20 @@ export function computeSitePlan(
     warnings.push(`A ${picks.garageBays}-car garage side by side needs ${picks.garageBays * BAY_W} ft of door face, too much for a house only ${Math.round(house.w)} ft wide. Consider a tandem layout or a side-facing garage.`);
   }
 
+  // ── Slope ──────────────────────────────────────────────────────────────────
+  const cross = picks.crossRiseFt ?? 0;
+  const depthRise = picks.depthRiseFt ?? 0;
+  if (Math.abs(cross) >= 4 || Math.abs(depthRise) >= 4) {
+    const bits: string[] = [];
+    if (Math.abs(cross) >= LEVEL_FT) bits.push(`${Math.round(Math.abs(cross))} ft from ${cross > 0 ? "left to right" : "right to left"}`);
+    if (Math.abs(depthRise) >= LEVEL_FT) bits.push(`${Math.round(Math.abs(depthRise))} ft from ${depthRise > 0 ? "the street up to the back" : "the back up to the street"}`);
+    warnings.push(
+      `The ground rises ${bits.join(" and ")}. The plan is drawn flat: on a slope the downhill side shows more wall, and most cities measure height from existing grade, which can cost usable height.${
+        depthRise <= -6 || Math.abs(cross) >= 8 ? " A partly buried lower level that opens on the downhill side suits this lot." : ""
+      }`,
+    );
+  }
+
   // ── Cameras ────────────────────────────────────────────────────────────────
   const cx = house.x + house.w / 2;
   const cy = house.y + house.h / 2;
@@ -327,6 +342,29 @@ export function sitePlanSvg(plan: SitePlan, picks: DesignPicks, opts: { cameras?
     `<text x="${X(streetLeft ? W + fs * 1.4 : -fs * 1.4)}" y="${Y(D / 2)}" font-size="${r1(fs)}" text-anchor="middle" dominant-baseline="central" fill="#2b2b2b" transform="rotate(-90 ${X(streetLeft ? W + fs * 1.4 : -fs * 1.4)} ${Y(D / 2)})">${Math.round(D)} ft</text>`,
   );
 
+  // Slope arrows (point uphill)
+  const cross = picks.crossRiseFt ?? 0;
+  const depthRise = picks.depthRiseFt ?? 0;
+  const SLOPE = "#1d4ed8";
+  if (Math.abs(cross) >= LEVEL_FT) {
+    const ya = D + fs * 3.4;
+    const [x1, x2] = cross > 0 ? [W * 0.28, W * 0.72] : [W * 0.72, W * 0.28];
+    parts.push(`<line x1="${X(x1)}" y1="${Y(ya)}" x2="${X(x2)}" y2="${Y(ya)}" stroke="${SLOPE}" stroke-width="0.9" marker-end="url(#up)"/>`);
+    parts.push(text(W / 2, ya + fs * 1.2, `uphill: ${Math.round(Math.abs(cross))} ft higher on the ${cross > 0 ? "right" : "left"}`, `fill="${SLOPE}"`));
+  }
+  if (Math.abs(depthRise) >= LEVEL_FT) {
+    // In the side margin, on the side with no street and no depth label.
+    const onLeft = picks.cornerLot && !streetLeft;
+    const xa = onLeft ? -fs * 3.6 : W + fs * 2.2;
+    const half = Math.min(22, D * 0.18);
+    const [y1, y2] = depthRise > 0 ? [D / 2 - half, D / 2 + half] : [D / 2 + half, D / 2 - half];
+    parts.push(`<line x1="${X(xa)}" y1="${Y(y1)}" x2="${X(xa)}" y2="${Y(y2)}" stroke="${SLOPE}" stroke-width="0.9" marker-end="url(#up)"/>`);
+    const tx = xa + (onLeft ? -fs * 1.2 : fs * 1.2);
+    parts.push(
+      `<text x="${X(tx)}" y="${Y(D / 2)}" font-size="${r1(fs)}" text-anchor="middle" dominant-baseline="central" fill="${SLOPE}" transform="rotate(-90 ${X(tx)} ${Y(D / 2)})">uphill: ${Math.round(Math.abs(depthRise))} ft higher at the ${depthRise > 0 ? "back" : "street"}</text>`,
+    );
+  }
+
   // Cameras
   if (showCameras) {
     for (const c of plan.cameras) {
@@ -357,7 +395,7 @@ export function sitePlanSvg(plan: SitePlan, picks: DesignPicks, opts: { cameras?
 
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${widthPx}" height="${heightPx}" viewBox="0 0 ${vbW} ${vbH}" font-family="Helvetica, Arial, sans-serif">` +
-    `<defs><marker id="cam" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9 Z" fill="#c2410c"/></marker></defs>` +
+    `<defs><marker id="cam" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9 Z" fill="#c2410c"/></marker><marker id="up" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9 Z" fill="#1d4ed8"/></marker></defs>` +
     parts.join("") +
     `</svg>`
   );

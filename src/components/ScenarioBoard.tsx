@@ -19,6 +19,7 @@ import {
 import type { PropertyData, QualityTier, FinancingConfig } from "@/store/useStore";
 import { formatCurrency, getDefaultSellPricePerSqft } from "@/lib/calculations";
 import type { SoftCostLine } from "@/lib/deal-costs";
+import type { ZoningRecord } from "@/lib/research/types";
 import {
   optimizeProperty,
   type OptimizerOverrides,
@@ -401,11 +402,23 @@ function TweakField({
   );
 }
 
+const LIMIT_SOURCE_LABEL: Record<string, string> = {
+  verified: "verified by hand against the code",
+  researched: "read from the city's code, not hand-verified",
+  estimated: "estimate from LandMath's built-in table",
+  registry: "from LandMath's built-in table",
+};
+
 export default function ScenarioBoard({
   property, tier, costPerSqft, financing,
   onCostPerSqftChange, onFinancingChange, onBestChange, onOverridesChange,
   moreAssumptions, initialPlanId, initialOverrides, onPlanIdChange, planSaved, onVisualize,
+  zoning, zoningResearching,
 }: {
+  /** Researched zoning for this district; sizes every scenario by the city's real limits. */
+  zoning?: ZoningRecord | null;
+  /** True while this district's code is being read for the first time. */
+  zoningResearching?: boolean;
   /** Opens the concept-rendering studio for this property (button in the verdict card). */
   onVisualize?: () => void;
   property: PropertyData;
@@ -456,8 +469,8 @@ export default function ScenarioBoard({
   );
 
   const report = useMemo(
-    () => optimizeProperty(property, tier, costPerSqft, financing, overrides),
-    [property, tier, costPerSqft, financing, overrides],
+    () => optimizeProperty(property, tier, costPerSqft, financing, overrides, zoning),
+    [property, tier, costPerSqft, financing, overrides, zoning],
   );
 
   // User-promoted scenario: LandMath still sorts by its recommendation, but
@@ -756,6 +769,24 @@ export default function ScenarioBoard({
           {env.minLotSqft ? <> · min lot {env.minLotSqft.toLocaleString()} sqft</> : null}
           {" "}· up to <strong>{env.maxLots} lot{env.maxLots > 1 ? "s" : ""}</strong>, <strong>{env.maxUnitsPerLot} units/lot</strong>, <strong>{env.maxAdusPerLot} ADUs</strong>
           {env.verified === "unverified" && <span className="text-orange-500 font-semibold"> · UNVERIFIED zone data</span>}
+          {env.limits.source !== "assumed" && (env.limits.far || env.limits.coveragePct || env.limits.heightFt) ? (
+            <>
+              <br />
+              Size limits used in the numbers:
+              {env.limits.far ? <> floor-area ratio <strong>{env.limits.far}</strong>{env.maxBuildSqft ? <> (about {env.maxBuildSqft.toLocaleString()} sqft on this lot)</> : null}</> : null}
+              {env.limits.coveragePct ? <>{env.limits.far ? "," : ""} lot coverage <strong>{env.limits.coveragePct}%</strong></> : null}
+              {env.limits.heightFt ? <>, height <strong>{env.limits.heightFt} ft</strong></> : null}
+              {" "}· {LIMIT_SOURCE_LABEL[env.limits.source]}
+            </>
+          ) : (
+            <>
+              <br />
+              {zoningResearching
+                ? "Reading this city's zoning code for the real size limits. The numbers will update when it finishes (about a minute)."
+                : "Size limits are a generic assumption (floor-area ratio 0.5, 40% coverage), not this city's code."}
+            </>
+          )}
+          {zoningResearching && env.limits.source !== "assumed" ? " · re-reading the code now" : null}
         </p>
       </div>
 

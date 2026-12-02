@@ -58,6 +58,8 @@ import {
   hazardConfidencePenalty,
 } from "@/lib/hazards/kc-gis";
 import { computeNeighborhoodGuardrails } from "@/lib/buildability";
+import { resolveForLot } from "@/lib/research/resolve";
+import type { ZoningRecord } from "@/lib/research/types";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -74,7 +76,26 @@ export type ScenarioExit = "sell" | "hold";
 
 export interface Citation { label: string; url: string }
 
+/** Where a size limit came from, most trustworthy first. */
+export type LimitSource = "verified" | "researched" | "estimated" | "registry" | "assumed";
+
+/** The bulk limits that apply to ONE lot of a given size. */
+export interface EnvelopeLimits {
+  /** Floor-area ratio from the code; null = the code sets none we know of. */
+  far: number | null;
+  /** Code section for the FAR, when researched. */
+  farSection?: string;
+  coveragePct: number | null;
+  heightFt: number | null;
+  /** Source of the tightest known limit set (researched record vs registry). */
+  source: LimitSource;
+}
+
 export interface DevelopmentEnvelope {
+  /** Researched district record feeding the limits below, if one is cached. */
+  zoning: ZoningRecord | null;
+  /** Bulk limits for a lot of this size (lot-size bands resolved). */
+  limitsFor: (perLotSqft: number) => EnvelopeLimits;
   rule: ZoningRule | null;
   stateLaw: StateLawAdjustedRule;
   minLotSqft: number | null;
@@ -190,6 +211,10 @@ export interface OptimizerReport {
     maxAdusPerLot: number;
     registryHit: boolean;
     verified: "verified" | "secondary" | "unverified" | null;
+    /** Bulk limits applied to the whole lot, and where they came from. */
+    limits: EnvelopeLimits;
+    /** Most floor area the envelope allows on the whole lot (null = no lot size). */
+    maxBuildSqft: number | null;
   };
   citations: Citation[];
 }
@@ -221,7 +246,11 @@ const CAP_RATE = { sfr: 5.8, plex: 5.6, townhome: 5.6, multifamily: 5.4 };
 
 // ─── Envelope ────────────────────────────────────────────────────────────────
 
-export function computeEnvelope(property: PropertyData): DevelopmentEnvelope {
+/** FAR assumed for a detached house when the code gives none (legacy parity). */
+export const ASSUMED_SFR_FAR = 0.5;
+
+export function computeEnvelope(property: PropertyData, zoning?: ZoningRecord | null): DevelopmentEnvelope {
+  const zrec = zoning ?? null;
   const rule = lookupZoning({
     state: property.state, city: property.city, code: property.zoningCode,
   });
@@ -237,6 +266,7 @@ export function computeEnvelope(property: PropertyData): DevelopmentEnvelope {
 
   const minLotSqft =
     rule?.minLotSqft ??
+    zrec?.rules.minLotSqft.value ??
     estimateDistrictMinLotSqft(property.zoningCode, property.city, property.state) ??
     null;
 
@@ -268,16 +298,32 @@ export function computeEnvelope(property: PropertyData): DevelopmentEnvelope {
   citations.push(...stateLaw.citations);
 
   const env = rule?.envelope;
+  // Researched limits (read from the city's code, cached per district) win
+  // over the hand-built registry; anything the research didn't find falls
+  // back to the registry, then to the generic assumption.
+  const limitsFor = (perLotSqft: number): EnvelopeLimits => {
+    const rz = zrec ? resolveForLot(zrec, perLotSqft) : null;
+    const far = rz?.maxFAR ?? env?.maxFAR ?? null;
+    const coveragePct =
+      rz?.maxLotCoveragePct ?? env?.maxLotCoveragePct ?? rz?.maxImperviousPct ?? env?.maxImperviousPct ?? null;
+    const heightFt = rz?.maxHeightFt ?? env?.maxHeightFt ?? null;
+    const fromResearch = rz != null && (rz.maxFAR != null || rz.maxLotCoveragePct != null || rz.maxHeightFt != null);
+    const source: LimitSource = fromResearch
+      ? zrec!.tier
+      : far != null || coveragePct != null || heightFt != null ? "registry" : "assumed";
+    return { far, farSection: rz?.maxFAR != null ? rz.cites.maxFAR?.section : undefined, coveragePct, heightFt, source };
+  };
   const perLotBuildableCap = (perLotSqft: number): number => {
-    const coveragePct = env?.maxLotCoveragePct ?? env?.maxImperviousPct ?? 40;
-    const footprint = perLotSqft * (coveragePct / 100);
-    const stories = env?.maxHeightFt ? Math.min(3, Math.max(1.5, env.maxHeightFt / 11)) : 2.5;
+    const lim = limitsFor(perLotSqft);
+    const footprint = perLotSqft * ((lim.coveragePct ?? 40) / 100);
+    const stories = lim.heightFt ? Math.min(3, Math.max(1.5, lim.heightFt / 11)) : 2.5;
     const byCoverage = footprint * stories;
-    const byFar = env?.maxFAR ? perLotSqft * env.maxFAR : Infinity;
+    const byFar = lim.far ? perLotSqft * lim.far : Infinity;
     return Math.round(Math.min(byCoverage, byFar));
   };
 
   return {
+    zoning: zrec, limitsFor,
     rule, stateLaw, minLotSqft, maxLots, maxUnitsPerLot, maxUnitsByDensity,
     maxAdusPerLot,
     unitLotSubdivision: stateLaw.unitLot?.available ?? false,
@@ -678,6 +724,10 @@ export function evaluateScenario(
 
   // ── Program: units & sqft ──────────────────────────────────────────────────
   const perLotCap = env.perLotBuildableCap(perLot);
+  const limits = env.limitsFor(perLot);
+  // Detached-house floor area: the code's FAR when we know it, else the
+  // long-standing 0.5 assumption.
+  const sfrFar = limits.far ?? ASSUMED_SFR_FAR;
   let mainSqftPerLot = 0;
   const aduSqftPerLot = raw.adusPerLot * UNIT_SQFT.adu;
   let unitSqft = 0;
@@ -689,7 +739,7 @@ export function evaluateScenario(
       // arbitrary 3,400 sqft cap shrank a 12,466 sqft Bellevue lot to a
       // 3,400 sqft house and flipped a $1.3M teardown win into a fake loss
       // (regression found at 10728 NE 26th St).
-      let cap = Math.min(perLot * 0.5, perLotCap);
+      let cap = Math.min(perLot * sfrFar, perLotCap);
       // Same neighborhood guardrail the legacy engine applies: don't model a
       // house materially bigger than what the surrounding comps support.
       if (property.neighborhood) {
@@ -703,7 +753,7 @@ export function evaluateScenario(
       // User-pinned build size wins over the neighborhood guardrail (it's an
       // explicit choice) but never over the zoning envelope.
       mainSqftPerLot = overrides?.sfrBuildSqft && overrides.sfrBuildSqft > 0
-        ? Math.min(overrides.sfrBuildSqft, Math.min(perLot * 0.5, perLotCap))
+        ? Math.min(overrides.sfrBuildSqft, Math.min(perLot * sfrFar, perLotCap))
         : cap;
       if (mainSqftPerLot < 1400) return null; // lot too small to pencil a new house
       break;
@@ -712,7 +762,7 @@ export function evaluateScenario(
       // PARITY with legacy "main_adu": main house at 70% of FAR budget,
       // capped at 3,500 sqft (house-with-ADU product sells mid-market, not
       // as a mega-home), ADUs at 1,000 sqft each on top.
-      let cap = Math.min(perLot * 0.5 * 0.7, 3500, Math.max(0, perLotCap - aduSqftPerLot));
+      let cap = Math.min(perLot * sfrFar * 0.7, 3500, Math.max(0, perLotCap - aduSqftPerLot));
       if (property.neighborhood) {
         const g = computeNeighborhoodGuardrails({
           strategy: "main_adu",
@@ -722,7 +772,7 @@ export function evaluateScenario(
         if (g.size.medianSqft) cap = Math.min(cap, g.size.safeMaxSqft);
       }
       mainSqftPerLot = overrides?.sfrBuildSqft && overrides.sfrBuildSqft > 0
-        ? Math.min(overrides.sfrBuildSqft, perLot * 0.5, Math.max(0, perLotCap - aduSqftPerLot))
+        ? Math.min(overrides.sfrBuildSqft, perLot * sfrFar, Math.max(0, perLotCap - aduSqftPerLot))
         : cap;
       if (mainSqftPerLot < 1400) return null;
       break;
@@ -1091,7 +1141,28 @@ export function evaluateScenario(
   const feasibility = combineFeasibility(raw.zoningVerdict, hazardFeasibilityFloor(property.hazards ?? null));
   if (feasibility === "not_allowed") return null; // hazard floor kills it
   if (feasibility === "conditional") confidence -= 12;
-  if (!env.rule) { confidence -= 25; notes.push(`Zoning code "${property.zoningCode}" not in the ${property.city} registry — feasibility uses generic parsing. Verify with the city.`); }
+  // Say so when the zoning envelope, not the market, set the size.
+  if (!isFlip && !keepHouse && limits.source !== "assumed") {
+    const perLotBuilt = mainSqftPerLot + aduSqftPerLot;
+    const farCap = limits.far ? Math.round(perLot * limits.far) : null;
+    if (farCap && perLotBuilt >= farCap - 2) {
+      notes.push(
+        `Size is at this zone's floor-area limit: FAR ${limits.far} on a ${Math.round(perLot).toLocaleString()} sqft lot allows about ${farCap.toLocaleString()} sqft${limits.farSection ? ` (${limits.farSection})` : ""}.`,
+      );
+    } else if (perLotBuilt >= perLotCap - 2) {
+      notes.push(
+        `Size is at this zone's coverage and height limit (about ${perLotCap.toLocaleString()} sqft per lot${limits.coveragePct ? ` at ${limits.coveragePct}% coverage` : ""}).`,
+      );
+    }
+  }
+  const researched = env.zoning && env.zoning.tier !== "estimated" ? env.zoning : null;
+  if (!env.rule && researched) {
+    // Bulk limits are read from the code, but lot-split and unit counts still
+    // come from generic parsing of the zone name.
+    confidence -= researched.tier === "verified" ? 8 : 14;
+    notes.push(`Size limits for ${property.zoningCode} were read from the city's code${researched.tier === "verified" ? " and verified by hand" : " automatically (not hand-verified)"}; lot-split and unit counts use generic parsing. Verify with the city.`);
+  }
+  else if (!env.rule) { confidence -= 25; notes.push(`Zoning code "${property.zoningCode}" not in the ${property.city} registry — feasibility uses generic parsing. Verify with the city.`); }
   else if (env.rule.verified === "unverified") { confidence -= 18; notes.push("Zoning data for this district is UNVERIFIED against current code text — confirm before offering."); }
   else if (env.rule.verified === "secondary") { confidence -= 5; }
   if (!ppsfOverridden && ppsfInfo.source === "zip_premium") confidence -= 8;
@@ -1187,8 +1258,12 @@ export function optimizeProperty(
   costPerSqft: number,
   financing: FinancingConfig,
   overrides?: OptimizerOverrides,
+  /** Researched district record (see /api/research/zoning). Optional: without
+   *  it the registry and generic assumptions are used, as before. */
+  zoning?: ZoningRecord | null,
 ): OptimizerReport {
-  const env = computeEnvelope(property);
+  const env = computeEnvelope(property, zoning);
+  const lotLimits = env.limitsFor(property.lotSizeSqft || 0);
   const raws = enumerateScenarios(property, env);
   const evaluated = raws
     .map((r) => evaluateScenario(property, env, r, tier, costPerSqft, financing, overrides))
@@ -1234,6 +1309,8 @@ export function optimizeProperty(
       maxAdusPerLot: env.maxAdusPerLot,
       registryHit: env.rule !== null,
       verified: env.rule?.verified ?? (env.rule ? "secondary" : null),
+      limits: lotLimits,
+      maxBuildSqft: property.lotSizeSqft ? env.perLotBuildableCap(property.lotSizeSqft) : null,
     },
     citations: env.citations,
   };

@@ -92,6 +92,10 @@ export interface PropertyData {
   /** True when the property is inside King County WA (full GIS data available).
    *  False for all other areas — uses Nominatim + APIllow fallback only. */
   isKingCounty?: boolean;
+  /** Bulk limits for THIS lot from live zoning research. Set by the property
+   *  page at analysis time (never persisted) so both engines size the house
+   *  by the city's real floor-area and coverage limits. */
+  zoningLimits?: { far: number | null; coveragePct: number | null; heightFt: number | null } | null;
   /** Geocoded coordinates — used for Permit Radar and map features. */
   lat?: number;
   lng?: number;
