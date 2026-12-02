@@ -98,6 +98,14 @@ async function main() {
     assert(gabled.program.heightFt === 25 && gabled.warnings.some((w) => /gabled roof normally need about 28 ft/.test(w) && /pitch must be shallow/.test(w)), "gabled roof under a 25 ft limit → capped, with a 'shallow pitch' warning");
     const flatSame = computeSitePlan(coercePicks({ style: "modern_farmhouse", roof: "flat", levels: 2, targetSqft: 3000, frontageFt: 80, depthFt: 120 }), SB_7611);
     assert(flatSame.program.heightFt === 23 && !flatSame.warnings.some((w) => /height limit/.test(w)), "…switching the roofline to flat clears it");
+    // 10728 NE 26th St, Bellevue SR-3 — researched live: 20/20/5 ft, 35% coverage, FAR 0.46 on 12,466 sf.
+    const SB_BELLEVUE: PlanSetbacks = { frontFt: 20, rearFt: 20, sideFt: 5, streetSideFt: 20, maxHeightFt: 35, maxLotCoveragePct: 35, maxFAR: 0.46 };
+    const bel = computeSitePlan(coercePicks({ levels: 2, targetSqft: 6233, garageBays: 3, frontageFt: 90, depthFt: 138 }), SB_BELLEVUE, { lotSqft: 12466 });
+    assert(bel.program.totalSqft <= 0.46 * 12466 * 1.02 && bel.warnings.some((w) => /over this zone's floor-area limit/.test(w) && /5,734 sf/.test(w)), `FAR 0.46 caps a 6,233 sf target near 5,734 sf (${bel.program.totalSqft} sf)`);
+    const belFits = computeSitePlan(coercePicks({ levels: 2, targetSqft: 5000, garageBays: 3, frontageFt: 90, depthFt: 138 }), SB_BELLEVUE, { lotSqft: 12466 });
+    assert(!belFits.warnings.some((w) => /floor-area|FAR/.test(w)) && Math.abs(belFits.program.totalSqft - 5000) < 200, "a target under the FAR cap is left alone");
+    const belBsmt = computeSitePlan(coercePicks({ levels: 2, basement: true, targetSqft: 6233, garageBays: 3, frontageFt: 90, depthFt: 138 }), SB_BELLEVUE, { lotSqft: 12466 });
+    assert(!belBsmt.warnings.some((w) => /FAR/.test(w)) && belBsmt.program.totalSqft > 6000, "with a lower level the same total fits under the FAR cap");
     const mismatch = computeSitePlan(coercePicks({ frontageFt: 50, depthFt: 100 }), SB_7611, { lotSqft: 9600 });
     assert(mismatch.warnings.some((w) => /check the lot dimensions/.test(w)), "frontage × depth far from the recorded lot area → warning");
     const none = computeSitePlan(coercePicks({ frontageFt: 30, depthFt: 60 }), SB_7611);
@@ -162,6 +170,7 @@ async function main() {
     assert(coerceSetbacks({ frontFt: 25, rearFt: 25 }) === null && coerceSetbacks({ frontFt: "x", rearFt: 1, sideFt: 1 }) === null, "missing or non-numeric setbacks are rejected");
     assert(coerceSetbacks({ frontFt: 26, rearFt: 26, sideFt: 15 })?.streetSideFt === 26, "no street-side setback → second front");
     assert(coerceSetbacks({ frontFt: 26, rearFt: 26, sideFt: 15, maxLotCoveragePct: 400 })?.maxLotCoveragePct === null, "impossible coverage dropped");
+    assert(coerceSetbacks({ frontFt: 20, rearFt: 20, sideFt: 5, maxFAR: 0.46 })?.maxFAR === 0.46 && coerceSetbacks({ frontFt: 20, rearFt: 20, sideFt: 5, maxFAR: 99 })?.maxFAR === null, "FAR accepted in range, dropped when absurd");
     assert(isPropertyKey("7920ne26thst|98039") && !isPropertyKey("../etc|x") && !isPropertyKey("ab"), "property key format enforced");
     assert(isPngDataUrl(PNG) && !isPngDataUrl("data:image/svg+xml;base64,AAAA") && !isPngDataUrl("https://x/y.png"), "only PNG data URLs accepted as the plan");
     assert(streetFromAddress("7920 NE 26th St, Medina, WA") === "NE 26th St" && streetFromAddress("") === "", "street name parsed from the address");

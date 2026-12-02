@@ -100,8 +100,12 @@ export function computeSitePlan(
     const overlap = Math.min(x0 + w, upperEnvelope.x + upperEnvelope.w) - Math.max(x0, upperEnvelope.x);
     return clamp(overlap / w, 0, 1);
   };
+  // A floor-area ratio caps the above-ground floor area. With no lower level
+  // the whole target is above ground, so cap it up front.
+  const farCapSqft = sb.maxFAR ? sb.maxFAR * lotArea : null;
+  const target = farCapSqft && !picks.basement ? Math.min(picks.targetSqft, farCapSqft) : picks.targetSqft;
   const solve = (u: number) =>
-    Math.max(400 + garageSqftWanted, (picks.targetSqft + garageSqftWanted * groundFactor) / (groundFactor + (picks.levels - 1) * u));
+    Math.max(400 + garageSqftWanted, (target + garageSqftWanted * groundFactor) / (groundFactor + (picks.levels - 1) * u));
 
   let footprint = Math.min(solve(1), footprintMax);
   // One refinement: upper floors narrower than the footprint need a bigger footprint.
@@ -163,7 +167,16 @@ export function computeSitePlan(
   const naturalHeight = picks.levels * FLOOR_TO_FLOOR + ROOF_ALLOWANCE[roof];
   const heightFt = r1(Math.min(naturalHeight, sb.maxHeightFt ?? naturalHeight));
 
-  if (totalSqft < picks.targetSqft * 0.95) {
+  const aboveGroundSqft = mainFinished + upperFloorSqft * (picks.levels - 1);
+  if (farCapSqft && target < picks.targetSqft) {
+    warnings.push(
+      `${fmt(picks.targetSqft)} sf is over this zone's floor-area limit: FAR ${sb.maxFAR} on this lot allows about ${fmt(farCapSqft)} sf above ground. The plan and renders use ${fmt(totalSqft)} sf.`,
+    );
+  } else if (farCapSqft && aboveGroundSqft > farCapSqft * 1.02) {
+    warnings.push(
+      `Above-ground floor area (${fmt(aboveGroundSqft)} sf) is over the FAR ${sb.maxFAR} limit of about ${fmt(farCapSqft)} sf. Put more of the area in the lower level or reduce the size.`,
+    );
+  } else if (totalSqft < picks.targetSqft * 0.95) {
     const why =
       coverageCapSqft && footprintMax === coverageCapSqft * COVERAGE_USE
         ? `the ${sb.maxLotCoveragePct}% coverage limit (${fmt(coverageCapSqft)} sf)`

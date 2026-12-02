@@ -100,6 +100,7 @@ export function coerceSetbacks(raw: unknown): PlanSetbacks | null {
     upperSideFt: opt(o.upperSideFt, 0, 300),
     maxHeightFt: opt(o.maxHeightFt, 8, 400),
     maxLotCoveragePct: opt(o.maxLotCoveragePct, 1, 100),
+    maxFAR: opt(o.maxFAR, 0.02, 25),
   };
 }
 

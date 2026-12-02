@@ -49,9 +49,26 @@ interface Props {
   presetStyle?: StyleId | null;
 }
 
-type SetbackForm = Record<"frontFt" | "rearFt" | "sideFt" | "streetSideFt" | "upperSideFt" | "maxHeightFt" | "maxLotCoveragePct", string>;
+type SetbackForm = Record<"frontFt" | "rearFt" | "sideFt" | "streetSideFt" | "upperSideFt" | "maxHeightFt" | "maxLotCoveragePct" | "maxFAR", string>;
 
-const EMPTY_SETBACKS: SetbackForm = { frontFt: "", rearFt: "", sideFt: "", streetSideFt: "", upperSideFt: "", maxHeightFt: "", maxLotCoveragePct: "" };
+const EMPTY_SETBACKS: SetbackForm = { frontFt: "", rearFt: "", sideFt: "", streetSideFt: "", upperSideFt: "", maxHeightFt: "", maxLotCoveragePct: "", maxFAR: "" };
+
+/** Fill the setback form from a zoning answer. Returns null when it has no usable numbers yet. */
+function formFromZoning(data: ZoningAnswer): SetbackForm | null {
+  const r = data.resolved;
+  if (!r || r.frontSetbackFt === null) return null;
+  const s = (v: number | null | undefined) => (v === null || v === undefined ? "" : String(v));
+  return {
+    frontFt: s(r.frontSetbackFt),
+    rearFt: s(r.rearSetbackFt),
+    sideFt: s(r.sideSetbackFt),
+    streetSideFt: s(r.streetSideSetbackFt),
+    upperSideFt: s(r.stepbacks.find((x) => x.appliesTo === "side")?.setbackFt),
+    maxHeightFt: s(r.maxHeightFt),
+    maxLotCoveragePct: s(r.maxLotCoveragePct),
+    maxFAR: s(r.maxFAR),
+  };
+}
 
 const inputCls =
   "w-full rounded-lg border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm text-gray-900 dark:text-white";
@@ -95,6 +112,7 @@ function toSetbacks(f: SetbackForm): PlanSetbacks | null {
     upperSideFt: n(f.upperSideFt),
     maxHeightFt: n(f.maxHeightFt),
     maxLotCoveragePct: n(f.maxLotCoveragePct),
+    maxFAR: n(f.maxFAR),
   };
 }
 
@@ -126,6 +144,9 @@ export default function ConceptRenderings(props: Props) {
   const [picks, setPicks] = useState<DesignPicks>(() => ({ ...defaultPicks(props), ...(props.presetStyle ? { style: props.presetStyle } : {}) }));
   const [sb, setSb] = useState<SetbackForm>(EMPTY_SETBACKS);
   const [sbSource, setSbSource] = useState<"none" | "research" | "saved">("none");
+  /** Zoning research for the setbacks is running (started here or by someone else). */
+  const [researching, setResearching] = useState(false);
+  const [researchNote, setResearchNote] = useState<string | null>(null);
   const [renders, setRenders] = useState<RenderMeta[]>([]);
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [busyView, setBusyView] = useState<ViewId | null>(null);
@@ -134,6 +155,59 @@ export default function ConceptRenderings(props: Props) {
   /** Index into `renders` of the picture shown full-screen, or null. */
   const [zoom, setZoom] = useState<number | null>(null);
   const hydrated = useRef(false);
+
+  /**
+   * Setbacks from the shared zoning cache. When this district has never been
+   * researched, start the research here — opening the studio is the ask — and
+   * wait for it, so the plan and Generate buttons appear on their own.
+   */
+  const loadSetbacks = useCallback(
+    async (isCancelled: () => boolean) => {
+      const q = new URLSearchParams({ state, city: city ?? "", county: county ?? "", zone: zoningCode });
+      if (lotSizeSqft) q.set("lot", String(Math.round(lotSizeSqft)));
+      const apply = (data: ZoningAnswer): boolean => {
+        const form = formFromZoning(data);
+        if (!form || isCancelled()) return false;
+        setSb(form);
+        setSbSource("research");
+        return true;
+      };
+      try {
+        let data = (await (await fetch(`/api/research/zoning?${q}`, { cache: "no-store" })).json()) as ZoningAnswer;
+        if (apply(data) || isCancelled()) return;
+
+        if (data.status === "needs_research") {
+          setResearching(true);
+          const res = await fetch("/api/research/zoning", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ state, city, county, zone: zoningCode, lotSqft: lotSizeSqft || undefined }),
+          });
+          data = (await res.json()) as ZoningAnswer;
+          if (apply(data) || isCancelled()) return;
+        }
+        // Someone else's run is in flight: check back until it lands (max ~4 min).
+        for (let i = 0; i < 24 && data.status === "pending" && !isCancelled(); i++) {
+          setResearching(true);
+          await new Promise((r) => setTimeout(r, 10_000));
+          data = (await (await fetch(`/api/research/zoning?${q}`, { cache: "no-store" })).json()) as ZoningAnswer;
+          if (apply(data)) return;
+        }
+        if (!isCancelled()) {
+          setResearchNote(
+            data.status === "capped" || data.status === "error"
+              ? `Couldn't research the setbacks automatically (${data.reason ?? "try again later"}). Enter them below.`
+              : "The zoning research didn't return setbacks for this lot. Enter them below.",
+          );
+        }
+      } catch {
+        if (!isCancelled()) setResearchNote("Couldn't reach the zoning research. Enter the setbacks below.");
+      } finally {
+        if (!isCancelled()) setResearching(false);
+      }
+    },
+    [state, city, county, zoningCode, lotSizeSqft],
+  );
 
   // Restore saved picks, then fill any blank setbacks from zoning research.
   useEffect(() => {
@@ -152,27 +226,8 @@ export default function ConceptRenderings(props: Props) {
         setSb(savedSb);
         setSbSource("saved");
       } else if (zoningCode) {
-        try {
-          const q = new URLSearchParams({ state, city: city ?? "", county: county ?? "", zone: zoningCode });
-          if (lotSizeSqft) q.set("lot", String(Math.round(lotSizeSqft)));
-          const res = await fetch(`/api/research/zoning?${q}`, { cache: "no-store" });
-          const data = (await res.json()) as ZoningAnswer;
-          const r = data.resolved;
-          if (!cancelled && r) {
-            const s = (v: number | null | undefined) => (v === null || v === undefined ? "" : String(v));
-            const upper = r.stepbacks.find((x) => x.appliesTo === "side");
-            setSb({
-              frontFt: s(r.frontSetbackFt),
-              rearFt: s(r.rearSetbackFt),
-              sideFt: s(r.sideSetbackFt),
-              streetSideFt: s(r.streetSideSetbackFt),
-              upperSideFt: s(upper?.setbackFt),
-              maxHeightFt: s(r.maxHeightFt),
-              maxLotCoveragePct: s(r.maxLotCoveragePct),
-            });
-            if (r.frontSetbackFt !== null) setSbSource("research");
-          }
-        } catch {}
+        // Don't block the rest of the studio on this — it can take a minute.
+        void loadSetbacks(() => cancelled);
       }
       try {
         const res = await fetch(`/api/render?property=${encodeURIComponent(propertyKey)}`, { cache: "no-store" });
@@ -191,7 +246,7 @@ export default function ConceptRenderings(props: Props) {
     };
     // presetStyle is read once, when the studio opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageKey, propertyKey, state, city, county, zoningCode, lotSizeSqft]);
+  }, [storageKey, propertyKey, zoningCode, loadSetbacks]);
 
   // Full-screen viewer: Esc closes, arrows step through the saved pictures.
   useEffect(() => {
@@ -224,6 +279,7 @@ export default function ConceptRenderings(props: Props) {
   }, [picks, sb, storageKey]);
 
   const setbacks = useMemo(() => toSetbacks(sb), [sb]);
+  const setbacksReady = setbacks !== null;
   const plan = useMemo(() => (setbacks ? computeSitePlan(picks, setbacks, { lotSqft: lotSizeSqft || null }) : null), [picks, setbacks, lotSizeSqft]);
   const svg = useMemo(() => (plan ? sitePlanSvg(plan, picks) : ""), [plan, picks]);
   const views = viewsFor(picks);
@@ -295,10 +351,24 @@ export default function ConceptRenderings(props: Props) {
         <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-2">
           Setbacks used{" "}
           <span className="font-normal normal-case tracking-normal text-gray-400">
-            {sbSource === "research" ? "· from zoning research, edit if needed" : sbSource === "saved" ? "· your saved values" : "· enter them, or open Zoning rules above to research them"}
+            {sbSource === "research" ? "· from zoning research, edit if needed" : sbSource === "saved" ? "· your saved values" : researching ? "· researching…" : "· enter them to draw the plan"}
           </span>
         </p>
-        <div className="grid grid-cols-3 md:grid-cols-7 gap-2">
+        {researching && (
+          <p className="mb-2 flex items-start gap-2 rounded-lg bg-blue-50 dark:bg-blue-900/20 p-2.5 text-xs text-blue-800 dark:text-blue-200">
+            <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin" />
+            <span>
+              Reading {city || county}&apos;s zoning code for {zoningCode} setbacks. The first time for a district takes a minute or two; the
+              plan and Generate buttons appear when it finishes. You can also type the setbacks in now.
+            </span>
+          </p>
+        )}
+        {!researching && researchNote && !setbacksReady && (
+          <p className="mb-2 flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+            <AlertTriangle size={13} className="mt-0.5 shrink-0" /> {researchNote}
+          </p>
+        )}
+        <div className="grid grid-cols-4 md:grid-cols-8 gap-2">
           {(
             [
               ["frontFt", "Front ft"],
@@ -308,6 +378,7 @@ export default function ConceptRenderings(props: Props) {
               ["upperSideFt", "Upper side ft"],
               ["maxHeightFt", "Max height ft"],
               ["maxLotCoveragePct", "Coverage %"],
+              ["maxFAR", "FAR"],
             ] as Array<[keyof SetbackForm, string]>
           ).map(([k, label]) => (
             <label key={k}>
@@ -454,11 +525,12 @@ export default function ConceptRenderings(props: Props) {
         </div>
       </div>
 
-      {!plan && (
+      {!plan && !researching && (
         <p className="flex items-start gap-1.5 rounded-lg bg-amber-50 dark:bg-amber-900/20 p-2.5 text-xs text-amber-800 dark:text-amber-200">
           <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-          Enter the front, rear and side setbacks to draw the site plan. Open &ldquo;Zoning rules &amp; setbacks&rdquo; above to
-          research them from the city&apos;s code.
+          {zoningCode
+            ? "Enter the front, rear and side setbacks above to draw the site plan and unlock the renderings."
+            : "No zoning district is on file for this property, so the setbacks can't be looked up. Enter the front, rear and side setbacks above to draw the site plan and unlock the renderings."}
         </p>
       )}
 

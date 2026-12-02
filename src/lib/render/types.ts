@@ -118,6 +118,8 @@ export interface PlanSetbacks {
   upperSideFt?: number | null;
   maxHeightFt?: number | null;
   maxLotCoveragePct?: number | null;
+  /** Floor-area ratio limit, where the code has one (above-ground floor area ÷ lot area). */
+  maxFAR?: number | null;
 }
 
 export interface Rect {
