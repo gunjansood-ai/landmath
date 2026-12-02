@@ -28,6 +28,7 @@ import {
   Check,
   Loader2,
   Users,
+  Sparkles,
 } from "lucide-react";
 import Navigation from "@/components/Navigation";
 import PermitRadar from "@/components/PermitRadar";
@@ -36,7 +37,7 @@ import DownloadReportButton from "@/components/DownloadReportButton";
 import FeasibilityReasoningModal from "@/components/FeasibilityReasoningModal";
 import ScenarioBoard from "@/components/ScenarioBoard";
 import ZoningRulesCard from "@/components/ZoningRulesCard";
-import ConceptRenderings from "@/components/ConceptRenderings";
+import VisualizeEntry, { VISUALIZE_ANCHOR } from "@/components/VisualizeEntry";
 import type { OptimizerOverrides, ScenarioResult } from "@/lib/optimizer";
 import { loadProperty, geoFromAddress } from "@/lib/load-property";
 import { buildShareUrl, decodeShare, SHARE_PARAM, type SharePayload } from "@/lib/share-link";
@@ -1170,6 +1171,13 @@ export default function PropertyAnalysis() {
   // The scenario optimizer's current hero (best play or the user's pinned
   // plan) — Share uses it so the shared text matches the verdict on screen.
   const [optimizerBest, setOptimizerBest] = useState<ScenarioResult | null>(null);
+  // Concept-rendering studio (open/closed) — opened from the header button or its own card.
+  const [vizOpen, setVizOpen] = useState(false);
+  const openVisualize = () => {
+    setVizOpen(true);
+    // Wait a frame so the studio is in the DOM before scrolling to it.
+    requestAnimationFrame(() => document.getElementById(VISUALIZE_ANCHOR)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
   // Quick-tweak pins from the ScenarioBoard (sell $/sqft, build sqft).
   const [quickPins, setQuickPins] = useState<OptimizerOverrides | null>(null);
   const [showComps, setShowComps] = useState(false);
@@ -1744,6 +1752,14 @@ export default function PropertyAnalysis() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              onClick={openVisualize}
+              title="See what could be built here"
+              className="flex items-center gap-1.5 px-3 py-2 bg-gray-900 dark:bg-white rounded-xl text-xs font-semibold text-white dark:text-gray-900 hover:bg-gray-700"
+            >
+              <Sparkles size={14} />
+              <span className="hidden sm:inline">Visualize</span>
+            </button>
             <DownloadReportButton address={property.address} />
             <button onClick={handleShare} className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50">
               {shareCopied ? <Check size={14} className="text-emerald-600" /> : <Share2 size={14} />}
@@ -1822,9 +1838,26 @@ export default function PropertyAnalysis() {
             onBestChange={setOptimizerBest}
             onOverridesChange={setQuickPins}
             moreAssumptions={moreAssumptions}
+            onVisualize={property.state && (property.city || property.county) ? openVisualize : undefined}
           />
         )}
 
+
+        {/* ── Visualize — concept renderings, right under the verdict ───────── */}
+        {property.state && (property.city || property.county) && (
+          <VisualizeEntry
+            open={vizOpen}
+            onOpenChange={setVizOpen}
+            propertyKey={planKeyFor(property)}
+            address={property.address}
+            city={property.city}
+            state={property.state}
+            county={property.county}
+            zoningCode={property.zoningCode}
+            lotSizeSqft={property.lotSizeSqft}
+            suggestedSqft={optimizerBest && optimizerBest.lots === 1 && optimizerBest.totalUnits === 1 ? optimizerBest.totalBuildSqft : undefined}
+          />
+        )}
 
         {/* ── Research — neighborhood, comps, permits ──────────────────────── */}
         <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mt-6 mb-2 px-1">Research</p>
@@ -1840,22 +1873,6 @@ export default function PropertyAnalysis() {
                 county={property.county}
                 zoningCode={property.zoningCode}
                 lotSizeSqft={property.lotSizeSqft}
-              />
-            </Accordion>
-          )}
-
-          {/* Concept renderings — to-scale plan + image-model views of a house that fits */}
-          {property.state && (property.city || property.county) && (
-            <Accordion label="Concept renderings">
-              <ConceptRenderings
-                propertyKey={planKeyFor(property)}
-                address={property.address}
-                city={property.city}
-                state={property.state}
-                county={property.county}
-                zoningCode={property.zoningCode}
-                lotSizeSqft={property.lotSizeSqft}
-                suggestedSqft={optimizerBest && optimizerBest.lots === 1 && optimizerBest.totalUnits === 1 ? optimizerBest.totalBuildSqft : undefined}
               />
             </Accordion>
           )}

@@ -39,6 +39,8 @@ interface Props {
   lotSizeSqft: number;
   /** Build size from the current plan, when there is one. */
   suggestedSqft?: number;
+  /** Told whenever the saved renderings for this property change. */
+  onRenders?: (renders: RenderMeta[]) => void;
 }
 
 type SetbackForm = Record<"frontFt" | "rearFt" | "sideFt" | "streetSideFt" | "upperSideFt" | "maxHeightFt" | "maxLotCoveragePct", string>;
@@ -109,7 +111,7 @@ async function svgToPngDataUrl(svg: string): Promise<string> {
 }
 
 export default function ConceptRenderings(props: Props) {
-  const { propertyKey, city, state, county, zoningCode, lotSizeSqft } = props;
+  const { propertyKey, city, state, county, zoningCode, lotSizeSqft, onRenders } = props;
   const storageKey = `landmath-design-${propertyKey}`;
 
   const [picks, setPicks] = useState<DesignPicks>(() => defaultPicks(props));
@@ -177,6 +179,11 @@ export default function ConceptRenderings(props: Props) {
       cancelled = true;
     };
   }, [storageKey, propertyKey, state, city, county, zoningCode, lotSizeSqft]);
+
+  // Keep the entry card's banner in step with what's saved.
+  useEffect(() => {
+    if (hydrated.current) onRenders?.(renders);
+  }, [renders, onRenders]);
 
   // Remember the design for this address.
   useEffect(() => {

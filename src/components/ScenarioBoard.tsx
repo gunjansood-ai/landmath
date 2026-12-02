@@ -14,7 +14,7 @@ import {
   Trophy, ChevronDown, ChevronUp, Scale, TrendingUp, Clock,
   AlertTriangle, ExternalLink, Layers, Home, Building2, Hammer,
   CircleDollarSign, KeyRound, SlidersHorizontal, HelpCircle, ArrowUpToLine, Undo2,
-  MapPin, BookmarkCheck,
+  MapPin, BookmarkCheck, Sparkles,
 } from "lucide-react";
 import type { PropertyData, QualityTier, FinancingConfig } from "@/store/useStore";
 import { formatCurrency, getDefaultSellPricePerSqft } from "@/lib/calculations";
@@ -404,8 +404,10 @@ function TweakField({
 export default function ScenarioBoard({
   property, tier, costPerSqft, financing,
   onCostPerSqftChange, onFinancingChange, onBestChange, onOverridesChange,
-  moreAssumptions, initialPlanId, initialOverrides, onPlanIdChange, planSaved,
+  moreAssumptions, initialPlanId, initialOverrides, onPlanIdChange, planSaved, onVisualize,
 }: {
+  /** Opens the concept-rendering studio for this property (button in the verdict card). */
+  onVisualize?: () => void;
   property: PropertyData;
   tier: QualityTier;
   costPerSqft: number;
@@ -582,6 +584,14 @@ export default function ScenarioBoard({
             <p className="text-[11px] text-white/85 mt-2 leading-relaxed flex gap-1.5">
               <MapPin size={11} className="flex-shrink-0 mt-0.5" /> <span>{hero.fit.summary}</span>
             </p>
+            {onVisualize && (
+              <button
+                onClick={onVisualize}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-gray-900 shadow-sm hover:bg-gray-100"
+              >
+                <Sparkles size={13} /> See what it could look like
+              </button>
+            )}
           </div>
           <button
             onClick={() => setBestOpen(!bestOpen)}

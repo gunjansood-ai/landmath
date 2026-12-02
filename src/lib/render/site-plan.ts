@@ -280,10 +280,13 @@ export function sitePlanSvg(plan: SitePlan, picks: DesignPicks, opts: { cameras?
   // Label the living part of the house, clear of the garage block.
   const g = plan.garage;
   const gLeft = g ? g.x <= plan.house.x + 0.5 : false;
-  const lx0 = g && gLeft ? g.x + g.w : plan.house.x;
-  const lx1 = g && !gLeft ? g.x : plan.house.x + plan.house.w;
+  // A garage that fills the house's depth pushes the label sideways; a
+  // shallower one leaves room behind it, across the full width.
+  const fullDepth = g ? g.h >= plan.house.h * 0.75 : false;
+  const lx0 = g && fullDepth && gLeft ? g.x + g.w : plan.house.x;
+  const lx1 = g && fullDepth && !gLeft ? g.x : plan.house.x + plan.house.w;
   const hx = (lx0 + lx1) / 2;
-  const hy = plan.house.y + plan.house.h * 0.58;
+  const hy = g && !fullDepth ? (g.y + g.h + plan.house.y + plan.house.h) / 2 : plan.house.y + plan.house.h * 0.58;
   parts.push(text(hx, hy + fs * 0.7, "HOUSE", `fill="#1d3b28" font-weight="700"`));
   parts.push(text(hx, hy - fs * 0.7, `${Math.round(plan.house.w)} × ${Math.round(plan.house.h)} ft`, `fill="#1d3b28"`));
 
