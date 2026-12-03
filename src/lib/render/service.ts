@@ -96,6 +96,7 @@ export function coercePicks(raw: unknown): DesignPicks {
     streetSetting: oneOf(o.streetSetting, STREET_SETTINGS, "midblock"),
     facingStreetName: text(o.facingStreetName, 60),
     lotShape,
+    massing: oneOf(o.massing, ["auto", "bar"] as const, "auto"),
     frontBearing: lotShape && Number.isFinite(Number(o.frontBearing)) && o.frontBearing !== null ? ((Number(o.frontBearing) % 360) + 360) % 360 : null,
     notes: text(o.notes, 300),
   };

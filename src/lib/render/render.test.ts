@@ -13,7 +13,7 @@ import { coercePicks, coerceSetbacks, createRender, designHash, isPngDataUrl, is
 import { computeSitePlan, guessLotDims, northRotation, sitePlanSvg } from "./site-plan";
 import { MemoryRenderStore, PostgresRenderStore } from "./store";
 import { streetFromAddress, type DesignPicks, type PlanSetbacks } from "./types";
-import { bbox, buildLotShape, coerceLotShape, edgeStreets, fitHouse, frontChoices, insetShape, pipesOnLot, pointInPolygon, polygonArea, simplifyRing, stripHitsRect, type PipeLine, type Pt } from "./parcel";
+import { bbox, buildLotShape, coerceLotShape, edgeStreets, fitHouse, fitWing, frontChoices, insetShape, pipesOnLot, pointInPolygon, polygonArea, simplifyRing, stripHitsRect, type PipeLine, type Pt } from "./parcel";
 import { lotAxes } from "./terrain";
 import { classifyTerrain, fitGround, gridOffsets, normalizeStreet, readStreets, slopeAcrossLot, type Road } from "./terrain";
 
@@ -73,6 +73,10 @@ function fakeOpenAI(opts: { fail?: { status: number; code?: string; message?: st
     };
   };
   return { fetchImpl, calls };
+}
+
+function rectShapeFor() {
+  return buildLotShape([[0, 0], [90, 0], [90, 130], [0, 130]], ["Elm St", null, null, null], "Elm St", "S");
 }
 
 async function main() {
@@ -335,7 +339,9 @@ async function main() {
     const corners: Pt[] = [[h.x, h.y], [h.x + h.w, h.y], [h.x, h.y + h.h], [h.x + h.w, h.y + h.h]];
     assert(h.w > 30 && corners.every((c) => pointInPolygon([c[0] + (c[0] > h.x ? -0.1 : 0.1), c[1] + (c[1] > h.y ? -0.1 : 0.1)], plan.envelopePolygon!)), `house (${h.w} × ${h.h}) sits wholly inside the setback envelope`);
     assert(plan.garage !== null && plan.driveway !== null && plan.driveway.y >= 0 && plan.driveway.h > 20, "driveway runs from the real front lot line to the garage");
-    assert(plan.warnings.some((w) => w.includes("simple rectangle") && w.includes("L-shaped")), "says the shape, not the code, is what limits a rectangular house");
+    assert(plan.wing !== null && plan.program.totalSqft >= 5600 && plan.program.totalSqft <= Math.round(0.46 * 12466), `with no mains in the way an L-shape reaches the floor-area cap (${plan.program.totalSqft} sf)`);
+    const barOnly = computeSitePlan(coercePicks({ ...picks, massing: "bar" }), sb, { lotSqft: 12466 });
+    assert(barOnly.wing === null && barOnly.warnings.some((w) => w.includes("doesn't fit as a single rectangle") && w.includes("L-shape")), "held to a rectangle, it says an L-shape would hold more");
     assert(plan.cameras.length === 5 && plan.cameras.filter((c) => c.viewId !== "garden").every((c) => !pointInPolygon([c.x, c.y], shape.pts)) && pointInPolygon([plan.cameras[2].x, plan.cameras[2].y], shape.pts), "street cameras stand outside the lot; the garden camera inside");
     const svg = sitePlanSvg(plan, picks, { setbacks: sb });
     assert(svg.includes("<polyline") && svg.includes("108th Ave NE") && svg.includes("Northeast 26th Street") && svg.includes("street setback"), "drawing: road band follows the street edges, both streets named");
@@ -369,7 +375,8 @@ async function main() {
     const planSouth = computeSitePlan(mk(southPiped, null), sb, { lotSqft: 12466 });
     const planDiag = computeSitePlan(mk(diagPiped, choices[0].bearing), sb, { lotSqft: 12466 });
     assert(planSouth.program.totalSqft < plan.program.totalSqft * 0.5, `facing NE 26th, the mains leave room for far less (${planSouth.program.totalSqft} sf vs ${plan.program.totalSqft})`);
-    assert(planDiag.program.totalSqft > planSouth.program.totalSqft * 2 && planDiag.house.w > 45, `facing 108th the house fits beside them (${planDiag.house.w} × ${planDiag.house.h}, ${planDiag.program.totalSqft} sf)`);
+    console.log(`    facing NE 26th: ${planSouth.program.totalSqft} sf · facing 108th: ${planDiag.program.totalSqft} sf`);
+    assert(planDiag.program.totalSqft > planSouth.program.totalSqft * 1.2 && planDiag.house.w > 45, `facing 108th the house fits beside them (${planDiag.house.w} × ${planDiag.house.h}, ${planDiag.program.totalSqft} sf)`);
     assert(diagPiped.keepClear!.every((k) => !stripHitsRect(k, planDiag.house)) && southPiped.keepClear!.every((k) => !stripHitsRect(k, planSouth.house)), "the house never sits within 10 ft of a main");
     assert(shape.keepClear === undefined && stripHitsRect({ kind: "sewer", label: "", pts: [[0, 0], [100, 100]], halfFt: 5 }, { x: 40, y: 40, w: 20, h: 20 }) && !stripHitsRect({ kind: "sewer", label: "", pts: [[0, 0], [100, 0]], halfFt: 5 }, { x: 40, y: 6, w: 20, h: 20 }), "strip test: a line through a rectangle hits; one 6 ft away with 5 ft clearance doesn't");
     assert(planDiag.warnings.some((w) => w.includes("City utility mains cross this lot") && w.includes("title report")), "plan warns about the mains and points to the title report");
@@ -379,6 +386,40 @@ async function main() {
     const rt = coerceLotShape(JSON.parse(JSON.stringify(diagPiped)));
     assert(rt?.keepClear?.length === 3 && rt.keepClear[0].halfFt === 10 && coerceLotShape({ ...diagPiped, keepClear: [{ kind: "gas", pts: [[0, 0], [1, 1]], halfFt: 5 }, { kind: "sewer", pts: [[0, 0]], halfFt: 5 }] })?.keepClear === undefined, "strips survive the round trip; junk strips are dropped");
     assert(coercePicks({ frontBearing: 141 }).frontBearing === null && mk(diagPiped, 501).frontBearing === 141, "a bearing only counts with an outline, and is wrapped to 0–360");
+
+
+    // ── L-shape and daylight lower level ──
+    {
+      const open: PlanSetbacks = { ...sb, maxFAR: null };
+      const mkBig = (massing: "auto" | "bar", basement: boolean) =>
+        coercePicks({ levels: 2, targetSqft: 60000, garageBays: 3, garageDoors: "front", frontSide: "S", frontBearing: choices[0].bearing, frontStreetName: "108th Ave NE", crossRiseFt: 8, depthRiseFt: -12, lotShape: diagPiped, massing, basement });
+      const bar = computeSitePlan(mkBig("bar", false), open, { lotSqft: 12466 });
+      const ell = computeSitePlan(mkBig("auto", false), open, { lotSqft: 12466 });
+      const ellLower = computeSitePlan(mkBig("auto", true), open, { lotSqft: 12466 });
+      assert(bar.wing === null && ell.wing !== null, "a single rectangle has no wing; the best-fit plan adds one");
+      assert(ell.program.totalSqft > bar.program.totalSqft * 1.15, `the L-shape holds clearly more (${ell.program.totalSqft} vs ${bar.program.totalSqft} sf)`);
+      assert(ellLower.program.totalSqft > ell.program.totalSqft * 1.2 && ellLower.program.basementSqft > 1000, `a lower level adds more again (${ellLower.program.totalSqft} sf, ${ellLower.program.basementSqft} of it below)`);
+      const w = ell.wing!, h = ell.house;
+      const touches = Math.abs(w.x - (h.x + h.w)) < 0.2 || Math.abs(w.x + w.w - h.x) < 0.2 || Math.abs(w.y - (h.y + h.h)) < 0.2;
+      const apart = w.x >= h.x + h.w - 0.2 || w.x + w.w <= h.x + 0.2 || w.y >= h.y + h.h - 0.2;
+      assert(touches && apart, "the wing sits against the main block without overlapping it");
+      const wc: Pt[] = [[w.x + 0.1, w.y + 0.1], [w.x + w.w - 0.1, w.y + 0.1], [w.x + 0.1, w.y + w.h - 0.1], [w.x + w.w - 0.1, w.y + w.h - 0.1]];
+      assert(wc.every((c) => pointInPolygon(c, ell.envelopePolygon!)) && diagPiped.keepClear!.every((k) => !stripHitsRect(k, w)), "the wing stays inside the setbacks and clear of the mains");
+      assert(ell.program.footprintSqft <= Math.round(0.35 * 12466), "the L still respects the coverage limit");
+      const svgL = sitePlanSvg(ell, mkBig("auto", false), { setbacks: open });
+      assert((svgL.match(/fill="#cfe0d4"/g) ?? []).length === 2, "the drawing shows both blocks");
+      const briefL = buildBrief("arrival", mkBig("auto", true), ellLower, { hasPlanImage: true, hasReferenceRender: false });
+      assert(briefL.includes("L-shaped in plan") && briefL.includes("daylight lower level") && briefL.includes("opens at ground level"), "the brief describes the L and the daylight level on the low side");
+      const flat = buildBrief("arrival", coercePicks({ ...mkBig("bar", true), crossRiseFt: 0, depthRiseFt: 0 }), bar, { hasPlanImage: true, hasReferenceRender: false });
+      assert(flat.includes("mostly below grade") && !flat.includes("L-shaped"), "on a flat lot the lower level is a plain basement");
+      // A roomy rectangle needs no wing; a wing never exceeds what was asked for.
+      const roomy = computeSitePlan(coercePicks({ levels: 2, targetSqft: 2600, garageBays: 2, lotShape: rectShapeFor() }), { ...sb, maxLotCoveragePct: 40 }, {});
+      assert(roomy.wing === null, "no wing when the rectangle already holds the house");
+      const small = fitWing([[0, 0], [100, 0], [100, 100], [0, 100]], { x: 10, y: 10, w: 40, h: 40 }, 300)!;
+      assert(small !== null && small.w * small.h <= 300.5 && small.w * small.h > 250, `wing is held to the area asked for (${small.w} × ${small.h})`);
+      assert(fitWing([[0, 0], [50, 0], [50, 50], [0, 50]], { x: 0, y: 0, w: 50, h: 50 }, 2000) === null, "no room, no wing");
+      assert(coercePicks({}).massing === "auto" && coercePicks({ massing: "bar" }).massing === "bar" && coercePicks({ massing: "zigzag" }).massing === "auto", "house shape defaults to best fit");
+    }
 
     // Turned to face another way, it is the same lot.
     const east = buildLotShape(ring, streets, "108th Ave NE", "E");

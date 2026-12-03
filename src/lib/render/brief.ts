@@ -194,6 +194,23 @@ function garageLines(p: DesignPicks, plan: SitePlan): string[] {
   return lines;
 }
 
+/** A lower level: buried on a flat lot, opening to daylight on the low side of a sloping one. */
+function lowerLevelWords(p: DesignPicks): string {
+  const cross = p.crossRiseFt ?? 0, depth = p.depthRiseFt ?? 0;
+  if (Math.abs(cross) < 4 && Math.abs(depth) < 4) return " over a lower level that is mostly below grade";
+  // The low side is where the ground falls away.
+  const low = Math.abs(depth) >= Math.abs(cross) ? (depth > 0 ? "street" : "rear garden") : cross > 0 ? "left" : "right";
+  return ` over a daylight lower level: the slope buries it on the uphill side and it opens at ground level, with full-height windows and doors, on the ${low === "street" || low === "rear garden" ? low : `${low}-hand`} side`;
+}
+
+/** Where the wing of an L-shaped house sits, as seen from the front street. */
+function wingLine(plan: SitePlan): string {
+  const w = plan.wing!, h = plan.house;
+  const where = w.y >= h.y + h.h - 0.5 ? "projects from the back of the main block toward the rear garden" : w.x >= h.x + h.w - 0.5 ? "extends from the right-hand end of the main block" : "extends from the left-hand end of the main block";
+  const setBack = w.y > h.y + 4 && w.y < h.y + h.h - 0.5 ? `, set back ${ft(w.y - h.y)} from the front wall` : "";
+  return `The house is L-shaped in plan: a wing ${ft(w.w)} wide and ${ft(w.h)} deep ${where}${setBack}, the same height and materials as the main block, under a roof that joins it.`;
+}
+
 /** The lot in words: a plain rectangle, or the real outline edge by edge. */
 function lotLines(p: DesignPicks, plan: SitePlan, front: string): string[] {
   const shape = plan.shape;
@@ -300,7 +317,8 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     siting(picks, plan, front),
     "",
     "MASSING — get the scale right",
-    `The house is ${ft(plan.house.w)} wide (${carLengths(plan.house.w)}) and ${ft(plan.house.h)} deep, ${levelsWord} above ground${picks.basement ? " over a lower level that is mostly below grade" : ", with no basement showing"}, about ${sf(prog.totalSqft)} in total.`,
+    `The ${plan.wing ? "main block of the house" : "house"} is ${ft(plan.house.w)} wide (${carLengths(plan.house.w)}) and ${ft(plan.house.h)} deep, ${levelsWord} above ground${picks.basement ? lowerLevelWords(picks) : ", with no basement showing"}, about ${sf(prog.totalSqft)} in total.`,
+    ...(plan.wing ? [wingLine(plan)] : []),
     `Total height is only ${ft(prog.heightFt)} to the top of the roof, ${shapeLine(roof)} Floor-to-floor height is about 10 feet.`,
     plan.upperEnvelope
       ? `The upper level is narrower than the main level: it steps in from the side walls, leaving a strip of lower roof along the sides. Nothing cantilevers out beyond the floor below.`

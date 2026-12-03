@@ -30,6 +30,7 @@ import {
   type DesignPicks,
   type PlanSetbacks,
   type RenderMeta,
+  type SitePlan,
   type StyleId,
   type ViewId,
 } from "@/lib/render/types";
@@ -52,6 +53,9 @@ interface Props {
   suggestedSqft?: number;
   /** Told whenever the saved renderings for this property change. */
   onRenders?: (renders: RenderMeta[]) => void;
+  /** Reports the site plan and what the lot can hold, so the rest of the page
+   *  (verdict, Site tab) works from the same plan. */
+  onDesign?: (d: DesignSummary) => void;
   /** Style chosen on the entry card; applied once the saved design has loaded. */
   presetStyle?: StyleId | null;
 }
@@ -101,6 +105,7 @@ function defaultPicks(p: Props): DesignPicks {
     sideStreetOn: "right",
     sideStreetName: "",
     lotShape: null,
+    massing: "auto",
     frontBearing: null,
     terrain: "flat",
     crossRiseFt: 0,
@@ -109,6 +114,43 @@ function defaultPicks(p: Props): DesignPicks {
     facingStreetName: "",
     notes: "",
   };
+}
+
+/** The studio's current plan and site findings, for the rest of the page. */
+export interface DesignSummary {
+  /** Still looking up the lot's outline, slope and utilities. */
+  checking: boolean;
+  plan: SitePlan | null;
+  /** The to-scale drawing (SVG markup), empty until setbacks are known. */
+  svg: string;
+  picks: DesignPicks;
+  /** True when the lot is drawn from its recorded outline (not a rectangle). */
+  outlined: boolean;
+  parcelSource: string | null;
+  parcelAreaSqft: number | null;
+  /** Finished sqft the best tested design holds on the real lot (setbacks,
+   *  shape, utility mains; not the floor-area ratio). Null when the lot has
+   *  no outline or setbacks aren't known yet. */
+  fitSqft: number | null;
+  /** Of fitSqft, how much is lower-level (daylight basement) area. */
+  fitLowerSqft: number;
+  /** The best design in words, e.g. "L-shaped, 2 levels plus a daylight lower level". */
+  fitLabel: string | null;
+  /** Every design tested, smallest first, so the page can show what each adds. */
+  fitOptions: { label: string; sqft: number; best: boolean }[];
+  /** The same ignoring utility mains (null when none cross the lot). */
+  fitNoPipesSqft: number | null;
+  pipes: { kind: string; diameterIn: number | null }[];
+  /** Whether utility mains could be checked for this city at all. */
+  pipesChecked: boolean;
+  clearFt: number;
+  slope: { pct: number; uphill: string } | null;
+  streetConfirmed: boolean;
+}
+
+/** Enough fall across the lot for a lower level that opens to daylight on the low side. */
+function slopeSuitsLowerLevel(p: Pick<DesignPicks, "crossRiseFt" | "depthRiseFt">): boolean {
+  return Math.max(Math.abs(p.crossRiseFt ?? 0), Math.abs(p.depthRiseFt ?? 0)) >= 5;
 }
 
 /** What the site lookup found, kept with the design so it isn't fetched again. */
@@ -233,7 +275,20 @@ export default function ConceptRenderings(props: Props) {
   const storageKey = `landmath-design-${propertyKey}`;
 
   // A style tapped on the entry card wins over the default and over a saved design's style.
-  const [picks, setPicks] = useState<DesignPicks>(() => ({ ...defaultPicks(props), ...(props.presetStyle ? { style: props.presetStyle } : {}) }));
+  const [rawPicks, setPicks] = useState<DesignPicks>(() => ({ ...defaultPicks(props), ...(props.presetStyle ? { style: props.presetStyle } : {}) }));
+  /** The user typed a house size here; otherwise it follows the verdict's size. */
+  const [sizeManual, setSizeManual] = useState(false);
+  const verdictSqft = props.suggestedSqft && props.suggestedSqft > 600 ? Math.round(props.suggestedSqft) : null;
+  // One size everywhere: unless overridden, design the house the verdict is pricing.
+  /** The user chose the lower level themselves; otherwise a sloping lot gets a daylight one. */
+  const [basementManual, setBasementManual] = useState(false);
+  const picks = useMemo(() => {
+    let p = rawPicks;
+    if (!sizeManual && verdictSqft && p.targetSqft !== verdictSqft) p = { ...p, targetSqft: verdictSqft };
+    // A lot that falls a storey's worth wants a daylight lower level.
+    if (!basementManual && !p.basement && slopeSuitsLowerLevel(p)) p = { ...p, basement: true };
+    return p;
+  }, [rawPicks, sizeManual, verdictSqft, basementManual]);
   const [sb, setSb] = useState<SetbackForm>(EMPTY_SETBACKS);
   const [sbSource, setSbSource] = useState<"none" | "research" | "saved">("none");
   /** Zoning research for the setbacks is running (started here or by someone else). */
@@ -370,11 +425,13 @@ export default function ConceptRenderings(props: Props) {
       try {
         const raw = localStorage.getItem(storageKey);
         if (raw) {
-          const saved = JSON.parse(raw) as { picks?: Partial<DesignPicks>; sb?: Partial<SetbackForm>; site?: SavedSite | null; riseManual?: boolean; rectangle?: boolean; face?: string | null; clearFt?: number };
+          const saved = JSON.parse(raw) as { picks?: Partial<DesignPicks>; sb?: Partial<SetbackForm>; site?: SavedSite | null; riseManual?: boolean; rectangle?: boolean; face?: string | null; clearFt?: number; sizeManual?: boolean; basementManual?: boolean };
           if (saved.picks) setPicks((p) => ({ ...p, ...saved.picks, ...(presetStyle ? { style: presetStyle } : {}) }));
           if (saved.site && Number.isFinite(saved.site.gx)) { savedSite = saved.site; setSite(saved.site); }
           if (saved.riseManual) setRiseManual(true);
           if (saved.rectangle) setRectangle(true);
+          if (saved.sizeManual) setSizeManual(true);
+          if (saved.basementManual) setBasementManual(true);
           if (typeof saved.face === "string") setFace(saved.face);
           if (typeof saved.clearFt === "number" && saved.clearFt >= 0) setClearFt(saved.clearFt);
           if (saved.sb) savedSb = { ...EMPTY_SETBACKS, ...saved.sb };
@@ -435,15 +492,78 @@ export default function ConceptRenderings(props: Props) {
   useEffect(() => {
     if (!hydrated.current) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify({ picks, sb, site, riseManual, rectangle, face, clearFt }));
+      localStorage.setItem(storageKey, JSON.stringify({ picks, sb, site, riseManual, rectangle, face, clearFt, sizeManual, basementManual }));
     } catch {}
-  }, [picks, sb, site, riseManual, rectangle, face, clearFt, storageKey]);
+  }, [picks, sb, site, riseManual, rectangle, face, clearFt, sizeManual, basementManual, storageKey]);
 
   const setbacks = useMemo(() => toSetbacks(sb), [sb]);
   const setbacksReady = setbacks !== null;
   const plan = useMemo(() => (setbacks ? computeSitePlan(picks, setbacks, { lotSqft: lotSizeSqft || null }) : null), [picks, setbacks, lotSizeSqft]);
   const svg = useMemo(() => (plan ? sitePlanSvg(plan, picks, { setbacks }) : ""), [plan, picks, setbacks]);
   const views = viewsFor(picks);
+
+  // What the real lot can hold, whatever size was asked for. Three designs are
+  // tested: a single rectangle, an L-shape, and an L-shape over a daylight
+  // lower level (only where the ground falls enough to open one).
+  const fit = useMemo(() => {
+    const none = { fitSqft: null as number | null, fitNoPipesSqft: null as number | null, fitLowerSqft: 0, fitLabel: null as string | null, fitOptions: [] as DesignSummary["fitOptions"] };
+    if (!setbacks || !picks.lotShape) return none;
+    const open = { ...setbacks, maxFAR: null };
+    const base = { ...picks, targetSqft: 60000 };
+    const lv = `${picks.levels} level${picks.levels > 1 ? "s" : ""}`;
+    const run = (p: DesignPicks) => computeSitePlan(p, open, { lotSqft: lotSizeSqft || null });
+    const tests: { label: string; p: DesignPicks }[] = [
+      { label: `Single rectangle, ${lv}`, p: { ...base, massing: "bar", basement: false } },
+      { label: `L-shaped, ${lv}`, p: { ...base, massing: "auto", basement: false } },
+    ];
+    if (slopeSuitsLowerLevel(picks) || picks.basement) {
+      tests.push({ label: `L-shaped, ${lv} plus a daylight lower level`, p: { ...base, massing: "auto", basement: true } });
+    }
+    const results = tests.map((t) => {
+      const pl = run(t.p);
+      return { ...t, sqft: pl.program.totalSqft, lower: pl.program.basementSqft, wing: Boolean(pl.wing) };
+    });
+    // An L that found no wing is just the rectangle again: don't list it twice.
+    const shown = results.filter((r, i) => i === 0 || r.sqft > results[i - 1].sqft + 40);
+    const best = shown[shown.length - 1];
+    const hasPipes = Boolean(picks.lotShape.keepClear?.length);
+    const noPipes = hasPipes ? run({ ...best.p, lotShape: { ...picks.lotShape, keepClear: undefined } }).program.totalSqft : null;
+    return {
+      fitSqft: best.sqft,
+      fitNoPipesSqft: noPipes,
+      fitLowerSqft: best.lower,
+      fitLabel: best.label,
+      fitOptions: shown.map((r) => ({ label: r.label, sqft: r.sqft, best: r === best })),
+    };
+  }, [picks, setbacks, lotSizeSqft]);
+
+  const { onDesign } = props;
+  const hasPosition = typeof lat === "number" && typeof lng === "number";
+  const summary: DesignSummary = useMemo(
+    () => ({
+      checking: siteBusy || researching || (hasPosition && site === null && siteNote === null),
+      plan,
+      svg,
+      picks,
+      outlined: Boolean(picks.lotShape),
+      parcelSource: site?.parcelSource ?? null,
+      parcelAreaSqft: site?.parcelArea ?? null,
+      fitSqft: fit.fitSqft,
+      fitNoPipesSqft: fit.fitNoPipesSqft,
+      fitLowerSqft: fit.fitLowerSqft,
+      fitLabel: fit.fitLabel,
+      fitOptions: fit.fitOptions,
+      pipes: picks.lotShape ? (site?.pipes ?? []).map((x) => ({ kind: x.kind, diameterIn: x.diameterIn })) : [],
+      pipesChecked: pipesCovered(city ?? "", state),
+      clearFt,
+      slope: site && Number.isFinite(site.slopePct) ? { pct: Math.round(site.slopePct), uphill: COMPASS_8[Math.round(site.uphillBearing / 45) % 8] } : null,
+      streetConfirmed: Boolean(site?.streetMatched),
+    }),
+    [siteBusy, researching, hasPosition, site, siteNote, plan, svg, picks, fit, city, state, clearFt],
+  );
+  useEffect(() => {
+    if (hydrated.current) onDesign?.(summary);
+  }, [summary, onDesign]);
 
   // Turning the lot or resizing it changes what "left to right" means, so the
   // measured slope is re-expressed (unless the user typed their own).
@@ -455,7 +575,9 @@ export default function ConceptRenderings(props: Props) {
     });
   const setNum = (k: "targetSqft" | "frontageFt" | "depthFt") => (e: React.ChangeEvent<HTMLInputElement>) => {
     const n = Number(e.target.value);
-    if (Number.isFinite(n)) set(k, n);
+    if (!Number.isFinite(n)) return;
+    if (k === "targetSqft") setSizeManual(true);
+    set(k, n);
   };
   const setRise = (k: "crossRiseFt" | "depthRiseFt") => (e: React.ChangeEvent<HTMLInputElement>) => {
     const n = e.target.value.trim() === "" ? 0 : Number(e.target.value);
@@ -630,6 +752,11 @@ export default function ConceptRenderings(props: Props) {
           <label>
             <span className={labelCls}>Finished sq ft</span>
             <input type="number" step={50} min={600} value={picks.targetSqft} onChange={setNum("targetSqft")} className={inputCls} />
+            {sizeManual && verdictSqft && verdictSqft !== picks.targetSqft ? (
+              <button type="button" onClick={() => setSizeManual(false)} className="mt-1 text-left text-[11px] font-semibold text-blue-600 hover:underline dark:text-blue-400">
+                Use the verdict&apos;s {verdictSqft.toLocaleString()}
+              </button>
+            ) : null}
           </label>
           <label>
             <span className={labelCls}>Levels above ground</span>
@@ -641,9 +768,23 @@ export default function ConceptRenderings(props: Props) {
           </label>
           <label>
             <span className={labelCls}>Lower level</span>
-            <select value={picks.basement ? "y" : "n"} onChange={(e) => set("basement", e.target.value === "y")} className={inputCls}>
+            <select
+              value={picks.basement ? "y" : "n"}
+              onChange={(e) => {
+                setBasementManual(true);
+                set("basement", e.target.value === "y");
+              }}
+              className={inputCls}
+            >
               <option value="n">None</option>
               <option value="y">Basement / daylight level</option>
+            </select>
+          </label>
+          <label>
+            <span className={labelCls}>House shape</span>
+            <select value={picks.massing} onChange={(e) => set("massing", e.target.value as DesignPicks["massing"])} className={inputCls}>
+              <option value="auto">Best fit (L-shape if needed)</option>
+              <option value="bar">Single rectangle</option>
             </select>
           </label>
           <label>
@@ -818,7 +959,7 @@ export default function ConceptRenderings(props: Props) {
               </button>
             </div>
             <div
-              className="mx-auto max-w-md overflow-hidden rounded-xl border border-gray-100 dark:border-slate-700 bg-white [&>svg]:h-auto [&>svg]:w-full"
+              className="mx-auto max-w-xl overflow-hidden rounded-xl border border-gray-100 dark:border-slate-700 bg-white [&>svg]:h-auto [&>svg]:w-full"
               // The SVG is built by sitePlanSvg() from numbers and XML-escaped street names.
               dangerouslySetInnerHTML={{ __html: svg }}
             />

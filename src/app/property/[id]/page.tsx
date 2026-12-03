@@ -38,8 +38,15 @@ import FeasibilityReasoningModal from "@/components/FeasibilityReasoningModal";
 import ScenarioBoard from "@/components/ScenarioBoard";
 import ZoningRulesCard from "@/components/ZoningRulesCard";
 import { useZoning } from "@/lib/research/useZoning";
+import SitePanel from "@/components/SitePanel";
+import ConceptRenderings, { type DesignSummary } from "@/components/ConceptRenderings";
+import type { SiteCapacity } from "@/lib/optimizer";
+import type { RenderMeta } from "@/lib/render/types";
 import { resolveForLot } from "@/lib/research/resolve";
-import VisualizeEntry, { VISUALIZE_ANCHOR } from "@/components/VisualizeEntry";
+
+/** The property page's sections. */
+type PageTab = "numbers" | "site" | "design" | "research";
+const TABS_ID = "property-tabs";
 import type { OptimizerOverrides, ScenarioResult } from "@/lib/optimizer";
 import { loadProperty, geoFromAddress } from "@/lib/load-property";
 import { buildShareUrl, decodeShare, SHARE_PARAM, type SharePayload } from "@/lib/share-link";
@@ -1174,12 +1181,22 @@ export default function PropertyAnalysis() {
   // plan) — Share uses it so the shared text matches the verdict on screen.
   const [optimizerBest, setOptimizerBest] = useState<ScenarioResult | null>(null);
   // Concept-rendering studio (open/closed) — opened from the header button or its own card.
-  const [vizOpen, setVizOpen] = useState(false);
-  const openVisualize = () => {
-    setVizOpen(true);
-    // Wait a frame so the studio is in the DOM before scrolling to it.
-    requestAnimationFrame(() => document.getElementById(VISUALIZE_ANCHOR)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  // The page's sections. On a wide screen they sit beside the pinned verdict;
+  // on a phone they sit under it, behind the same tab bar.
+  const [tab, setTab] = useState<PageTab>("numbers");
+  const openTab = (t: PageTab) => {
+    setTab(t);
+    // Bring the tab bar to the top when the reader is scrolled away from it.
+    requestAnimationFrame(() => {
+      const el = document.getElementById(TABS_ID);
+      if (!el) return;
+      const top = el.getBoundingClientRect().top;
+      if (top < 0 || top > window.innerHeight * 0.6) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   };
+  // The design studio's current plan: the Site tab draws it and the verdict is sized by it.
+  const [design, setDesign] = useState<DesignSummary | null>(null);
+  const [renders, setRenders] = useState<RenderMeta[]>([]);
   // Quick-tweak pins from the ScenarioBoard (sell $/sqft, build sqft).
   const [quickPins, setQuickPins] = useState<OptimizerOverrides | null>(null);
   const [showComps, setShowComps] = useState(false);
@@ -1288,19 +1305,32 @@ export default function PropertyAnalysis() {
     if (rz.maxFAR == null && rz.maxLotCoveragePct == null && rz.maxHeightFt == null) return null;
     return { far: rz.maxFAR, coveragePct: rz.maxLotCoveragePct, heightFt: rz.maxHeightFt };
   }, [zoningRecord, lotSqftForZoning]);
+  // What the site plan fits on the real lot. Primitive deps keep the object
+  // stable so the verdict only re-prices when the fit really changes.
+  const fitSqft = design?.fitSqft ?? null;
+  const fitNoPipesSqft = design?.fitNoPipesSqft ?? null;
+  const pipeCount = design?.pipes.length ?? 0;
+  const fitLowerSqft = design?.fitLowerSqft ?? 0;
+  const fitLabel = design?.fitLabel ?? null;
+  const siteCap: SiteCapacity | null = useMemo(
+    () => (fitSqft && fitSqft > 0 ? { fitSqft, fitNoPipesSqft, pipes: pipeCount, lowerSqft: fitLowerSqft, label: fitLabel } : null),
+    [fitSqft, fitNoPipesSqft, pipeCount, fitLowerSqft, fitLabel],
+  );
 
   const effectiveProperty: PropertyData | null = useMemo(() => {
     if (!property) return null;
     const priceChanged = listPriceOverride !== undefined && listPriceOverride !== property.listingPrice;
     const hoaChanged = hoaOverride !== undefined && hoaOverride !== property.hoaMonthly;
-    if (!priceChanged && !hoaChanged && !zoningLimits) return property;
+    if (!priceChanged && !hoaChanged && !zoningLimits && !fitSqft) return property;
     return {
       ...property,
       ...(priceChanged ? { listingPrice: listPriceOverride! } : {}),
       ...(hoaChanged ? { hoaMonthly: hoaOverride!, hoaKnown: true } : {}),
-      ...(zoningLimits ? { zoningLimits } : {}),
+      ...(zoningLimits || fitSqft
+        ? { zoningLimits: { far: zoningLimits?.far ?? null, coveragePct: zoningLimits?.coveragePct ?? null, heightFt: zoningLimits?.heightFt ?? null, siteFitSqft: fitSqft } }
+        : {}),
     };
-  }, [property, listPriceOverride, hoaOverride, zoningLimits]);
+  }, [property, listPriceOverride, hoaOverride, zoningLimits, fitSqft]);
 
   // Only NON-default choices are stored — untouched fields keep following Settings.
   const currentPlan: PlanState = useMemo(() => {
@@ -1752,137 +1782,16 @@ export default function PropertyAnalysis() {
         </div>
   );
 
-  return (
-    <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-slate-900">
-      <Navigation />
+  const canDesign = Boolean(property.state && (property.city || property.county));
+  const heroIsOneHouse = Boolean(optimizerBest && optimizerBest.form === "sfr" && optimizerBest.lots === 1);
+  const codeCapSqft = zoningLimits?.far && property.lotSizeSqft ? Math.round(property.lotSizeSqft * zoningLimits.far) : null;
+  const siteNeedsALook = pipeCount > 0 || (fitSqft !== null && codeCapSqft !== null && fitSqft < codeCapSqft * 0.97);
+  const heroRender = renders.find((r) => r.view === "arrival") ?? renders[0];
 
-      <main className="flex-1 px-4 py-6 pb-28 md:pb-8 max-w-3xl mx-auto w-full">
-
-        {/* Header */}
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-3">
-            <button onClick={() => router.push("/")} className="p-2 hover:bg-gray-200 dark:hover:bg-slate-700 rounded-lg">
-              <ArrowLeft size={20} className="text-gray-600 dark:text-gray-400" />
-            </button>
-            <div>
-              <h1 className="text-base font-bold text-gray-900 dark:text-white leading-tight">{property.address}</h1>
-              <p className="text-xs text-gray-500">{property.city}, {property.state} {property.zip} · {property.county} Co.</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={openVisualize}
-              title="See what could be built here"
-              className="flex items-center gap-1.5 px-3 py-2 bg-gray-900 dark:bg-white rounded-xl text-xs font-semibold text-white dark:text-gray-900 hover:bg-gray-700"
-            >
-              <Sparkles size={14} />
-              <span className="hidden sm:inline">Visualize</span>
-            </button>
-            <DownloadReportButton address={property.address} />
-            <button onClick={handleShare} className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50">
-              {shareCopied ? <Check size={14} className="text-emerald-600" /> : <Share2 size={14} />}
-              <span className="hidden sm:inline">{shareCopied ? "Link copied" : "Share"}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Property stats bar */}
-        <div className="flex gap-2 overflow-x-auto scrollbar-hide mb-5 pb-1">
-          {/* Ask price — editable chip */}
-          <AskPriceChip
-            listingPrice={property.listingPrice}
-            priceSource={property.priceSource}
-            override={listPriceOverride}
-            onOverride={setListPriceOverride}
-          />
-          {/* Cross-check signals — surface Zestimate, last-sold, list date, and
-              a "verify on Redfin" link right next to the editable price so the
-              user can sanity-check before underwriting. Especially important
-              when APIllow returns a stale or wrong number (e.g. last-sold price
-              instead of current list). */}
-          <PriceCrossCheckChip property={property} />
-          {[
-            { label: "Lot", value: `${property.lotSizeSqft.toLocaleString()} sqft` },
-            { label: "Zone", value: property.zoningCode },
-            { label: "Home", value: `${property.beds}bd/${property.baths}ba` },
-            { label: "Built", value: property.yearBuilt.toString() },
-          ].map((s) => (
-            <div key={s.label} className="flex-shrink-0 bg-white dark:bg-slate-800 border border-gray-100 dark:border-slate-700 rounded-xl px-3 py-2">
-              <p className="text-[10px] text-gray-400">{s.label}</p>
-              <p className="text-xs font-bold text-gray-900 dark:text-white">{s.value}</p>
-            </div>
-          ))}
-        </div>
-
-        {/* Non-KC banner */}
-        {property.isKingCounty === false && (
-          <div className="mb-5 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800/40 rounded-2xl p-4 flex items-start gap-3">
-            <Info size={16} className="text-blue-600 flex-shrink-0 mt-0.5" />
-            <p className="text-xs text-blue-800 dark:text-blue-300 leading-relaxed">
-              <strong>Limited data outside King County.</strong> Parcel GIS, typology chart, and assessor roll are KC-only.
-              Pricing uses Nominatim + APIllow. Verify zoning with the local assessor before deciding.
-            </p>
-          </div>
-        )}
-
-        {/* Shared-view banner: whose numbers these are, and any drift since. */}
-        {shared && planKey === planKeyFor(shared.loc) && (
-          <div className="mb-5 bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800/40 rounded-2xl p-4 flex items-start gap-3">
-            <Users size={16} className="text-indigo-600 flex-shrink-0 mt-0.5" />
-            <p className="text-xs text-indigo-900 dark:text-indigo-200 leading-relaxed">
-              <strong>Shared analysis.</strong> This opens with the sender&apos;s plan, ask price and assumptions. Anything you change stays on your device.
-              {shared.ref && optimizerBest && optimizerBest.id === (shared.plan.planId ?? optimizerBest.id) &&
-                Math.abs(optimizerBest.financials.profit - shared.ref.profit) > Math.max(1000, Math.abs(shared.ref.profit) * 0.01) && (
-                <> When it was shared, this plan showed {formatCurrency(shared.ref.profit)}; today&apos;s parcel and comp data gives {formatCurrency(optimizerBest.financials.profit)}.</>
-              )}
-            </p>
-          </div>
-        )}
-
-        {/* ── Scenario Optimizer — verdict-first best play ──────────────────── */}
-        {effectiveProperty && planReady && (
-          <ScenarioBoard
-            key={planReadyKey}
-            initialPlanId={boardSeed.planId}
-            initialOverrides={boardSeed.overrides}
-            onPlanIdChange={setPlanId}
-            planSaved={planKey != null && !!savedPlans[planKey]?.planId}
-            property={effectiveProperty}
-            zoning={zoning.record}
-            zoningResearching={zoning.researching}
-            tier={qualityTier}
-            costPerSqft={costPerSqft}
-            financing={financing}
-            onCostPerSqftChange={setCostPerSqft}
-            onFinancingChange={setFinancing}
-            onBestChange={setOptimizerBest}
-            onOverridesChange={setQuickPins}
-            moreAssumptions={moreAssumptions}
-            onVisualize={property.state && (property.city || property.county) ? openVisualize : undefined}
-          />
-        )}
-
-
-        {/* ── Visualize — concept renderings, right under the verdict ───────── */}
-        {property.state && (property.city || property.county) && (
-          <VisualizeEntry
-            open={vizOpen}
-            onOpenChange={setVizOpen}
-            propertyKey={planKeyFor(property)}
-            address={property.address}
-            city={property.city}
-            state={property.state}
-            county={property.county}
-            zoningCode={property.zoningCode}
-            lotSizeSqft={property.lotSizeSqft}
-            lat={property.lat}
-            lng={property.lng}
-            suggestedSqft={optimizerBest && optimizerBest.lots === 1 && optimizerBest.totalUnits === 1 ? optimizerBest.totalBuildSqft : undefined}
-          />
-        )}
-
+  const researchPane = (
+    <>
         {/* ── Research — neighborhood, comps, permits ──────────────────────── */}
-        <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mt-6 mb-2 px-1">Research</p>
+        
         <div className="space-y-3">
 
           {/* Zoning rules — researched live from the city's code, cached for everyone */}
@@ -2139,6 +2048,263 @@ export default function PropertyAnalysis() {
         </Accordion>
         </div>
 
+
+    </>
+  );
+
+  const TABS: { id: PageTab; label: string; flag?: boolean }[] = [
+    { id: "numbers", label: "Numbers" },
+    { id: "site", label: "Site", flag: siteNeedsALook },
+    { id: "design", label: "Design" },
+    { id: "research", label: "Research" },
+  ];
+
+  /** The page body: verdict rail on the left (top on a phone), tabs beside it. */
+  const pageShell = (
+    parts: { verdict: React.ReactNode; checks: React.ReactNode; numbers: React.ReactNode; assumptions: React.ReactNode; plays: React.ReactNode } | null,
+  ) => (
+    <div className="lg:grid lg:grid-cols-[minmax(340px,400px)_minmax(0,1fr)] lg:items-start lg:gap-6">
+      <aside aria-label="Verdict" className="space-y-3 lg:sticky lg:top-[76px] lg:max-h-[calc(100vh-92px)] lg:overflow-y-auto lg:pb-2 lg:pr-1">
+        {parts ? (
+          <>
+            {parts.verdict}
+            {parts.checks}
+          </>
+        ) : (
+          <div className="rounded-3xl bg-white p-5 text-sm text-gray-600 dark:bg-slate-800 dark:text-gray-300">Working out the best plan for this lot…</div>
+        )}
+        {heroRender && (
+          <button
+            onClick={() => openTab("design")}
+            className="group relative block w-full overflow-hidden rounded-2xl border border-gray-100 text-left dark:border-slate-700"
+            aria-label="Open the concept renderings"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={`/api/render/image?id=${heroRender.id}`} alt="Concept rendering of a house on this lot" className="aspect-[16/9] w-full object-cover" loading="lazy" />
+            <span className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/75 to-transparent px-3 pb-2.5 pt-8 text-xs font-semibold text-white">
+              <span>Concept renderings · {renders.length} view{renders.length === 1 ? "" : "s"}</span>
+              <span className="rounded-lg bg-white/95 px-2 py-1 text-gray-900 group-hover:bg-white">Open</span>
+            </span>
+          </button>
+        )}
+      </aside>
+
+      <div className="mt-4 min-w-0 lg:mt-0">
+        <div
+          id={TABS_ID}
+          role="tablist"
+          aria-label="Property sections"
+          className="sticky top-0 z-30 -mx-4 flex scroll-mt-0 gap-1 overflow-x-auto bg-gray-50/95 px-4 py-2 backdrop-blur scrollbar-hide dark:bg-slate-900/95 md:top-[65px] md:scroll-mt-[65px] lg:mx-0 lg:px-0"
+        >
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              id={`tab-${t.id}`}
+              aria-selected={tab === t.id}
+              aria-controls={`pane-${t.id}`}
+              onClick={() => openTab(t.id)}
+              className={`relative min-h-[44px] flex-1 whitespace-nowrap rounded-xl px-4 text-sm font-semibold transition-colors ${
+                tab === t.id
+                  ? "bg-gray-900 text-white dark:bg-white dark:text-gray-900"
+                  : "bg-white text-gray-700 hover:bg-gray-100 dark:bg-slate-800 dark:text-gray-200 dark:hover:bg-slate-700"
+              }`}
+            >
+              {t.label}
+              {t.flag && (
+                <span className="ml-1.5 inline-block h-2 w-2 rounded-full bg-amber-500 align-middle" aria-label="needs a look" />
+              )}
+            </button>
+          ))}
+        </div>
+
+        <div role="tabpanel" id="pane-numbers" aria-labelledby="tab-numbers" hidden={tab !== "numbers"} className="pt-2">
+          {parts ? (
+            <>
+              {parts.numbers}
+              {parts.assumptions}
+              {parts.plays}
+            </>
+          ) : null}
+        </div>
+
+        <div role="tabpanel" id="pane-site" aria-labelledby="tab-site" hidden={tab !== "site"} className="pt-2">
+          {canDesign ? (
+            <SitePanel
+              design={design}
+              lotSqft={property.lotSizeSqft}
+              zoningCode={property.zoningCode}
+              limits={zoningLimits}
+              limitsSource={
+                zoning.record
+                  ? zoning.record.tier === "verified"
+                    ? "Verified by hand against the code"
+                    : zoning.record.tier === "researched"
+                      ? "Read from the city's code, not hand-verified"
+                      : "Estimate from LandMath's built-in table"
+                  : null
+              }
+              codeCapSqft={codeCapSqft}
+              verdictSqft={heroIsOneHouse ? optimizerBest!.totalBuildSqft : null}
+              onEditDesign={() => openTab("design")}
+            />
+          ) : (
+            <p className="rounded-2xl bg-white p-5 text-sm text-gray-600 dark:bg-slate-800 dark:text-gray-300">The site can&apos;t be drawn without a city or county for this address.</p>
+          )}
+        </div>
+
+        {/* The studio stays mounted while hidden: it does the site lookup the verdict is sized by. */}
+        <div role="tabpanel" id="pane-design" aria-labelledby="tab-design" hidden={tab !== "design"} className="pt-2">
+          {canDesign ? (
+            <div className="rounded-2xl border border-gray-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-800 md:p-5">
+              <div className="mb-4">
+                <h2 className="text-base font-semibold text-gray-900 dark:text-white">Design and renderings</h2>
+                <p className="mt-0.5 text-xs text-gray-600 dark:text-gray-300">Pick a design, check the plan, then generate each view.</p>
+              </div>
+              <ConceptRenderings
+                propertyKey={planKeyFor(property)}
+                address={property.address}
+                city={property.city}
+                state={property.state}
+                county={property.county}
+                zoningCode={property.zoningCode}
+                lotSizeSqft={property.lotSizeSqft}
+                lat={property.lat}
+                lng={property.lng}
+                suggestedSqft={heroIsOneHouse ? optimizerBest!.totalBuildSqft : undefined}
+                onRenders={setRenders}
+                onDesign={setDesign}
+              />
+            </div>
+          ) : (
+            <p className="rounded-2xl bg-white p-5 text-sm text-gray-600 dark:bg-slate-800 dark:text-gray-300">Renderings need a city or county for this address.</p>
+          )}
+        </div>
+
+        <div role="tabpanel" id="pane-research" aria-labelledby="tab-research" hidden={tab !== "research"} className="pt-2">
+          {researchPane}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-slate-900">
+      <Navigation />
+
+      <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-6 pb-28 md:pb-8 lg:max-w-[1280px] lg:px-8">
+
+        {/* Header */}
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-3">
+            <button onClick={() => router.push("/")} className="p-2 hover:bg-gray-200 dark:hover:bg-slate-700 rounded-lg">
+              <ArrowLeft size={20} className="text-gray-600 dark:text-gray-400" />
+            </button>
+            <div>
+              <h1 className="text-base font-bold text-gray-900 dark:text-white leading-tight">{property.address}</h1>
+              <p className="text-xs text-gray-500">{property.city}, {property.state} {property.zip} · {property.county} Co.</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => openTab("design")}
+              title="See what could be built here"
+              className="flex items-center gap-1.5 px-3 py-2 bg-gray-900 dark:bg-white rounded-xl text-xs font-semibold text-white dark:text-gray-900 hover:bg-gray-700"
+            >
+              <Sparkles size={14} />
+              <span className="hidden sm:inline">Design</span>
+            </button>
+            <DownloadReportButton address={property.address} />
+            <button onClick={handleShare} className="flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50">
+              {shareCopied ? <Check size={14} className="text-emerald-600" /> : <Share2 size={14} />}
+              <span className="hidden sm:inline">{shareCopied ? "Link copied" : "Share"}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Property stats bar */}
+        <div className="flex gap-2 overflow-x-auto scrollbar-hide mb-5 pb-1">
+          {/* Ask price — editable chip */}
+          <AskPriceChip
+            listingPrice={property.listingPrice}
+            priceSource={property.priceSource}
+            override={listPriceOverride}
+            onOverride={setListPriceOverride}
+          />
+          {/* Cross-check signals — surface Zestimate, last-sold, list date, and
+              a "verify on Redfin" link right next to the editable price so the
+              user can sanity-check before underwriting. Especially important
+              when APIllow returns a stale or wrong number (e.g. last-sold price
+              instead of current list). */}
+          <PriceCrossCheckChip property={property} />
+          {[
+            { label: "Lot", value: `${property.lotSizeSqft.toLocaleString()} sqft` },
+            { label: "Zone", value: property.zoningCode },
+            { label: "Home", value: `${property.beds}bd/${property.baths}ba` },
+            { label: "Built", value: property.yearBuilt.toString() },
+          ].map((s) => (
+            <div key={s.label} className="flex-shrink-0 bg-white dark:bg-slate-800 border border-gray-100 dark:border-slate-700 rounded-xl px-3 py-2">
+              <p className="text-[10px] text-gray-400">{s.label}</p>
+              <p className="text-xs font-bold text-gray-900 dark:text-white">{s.value}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* Non-KC banner */}
+        {property.isKingCounty === false && (
+          <div className="mb-5 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800/40 rounded-2xl p-4 flex items-start gap-3">
+            <Info size={16} className="text-blue-600 flex-shrink-0 mt-0.5" />
+            <p className="text-xs text-blue-800 dark:text-blue-300 leading-relaxed">
+              <strong>Limited data outside King County.</strong> Parcel GIS, typology chart, and assessor roll are KC-only.
+              Pricing uses Nominatim + APIllow. Verify zoning with the local assessor before deciding.
+            </p>
+          </div>
+        )}
+
+        {/* Shared-view banner: whose numbers these are, and any drift since. */}
+        {shared && planKey === planKeyFor(shared.loc) && (
+          <div className="mb-5 bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800/40 rounded-2xl p-4 flex items-start gap-3">
+            <Users size={16} className="text-indigo-600 flex-shrink-0 mt-0.5" />
+            <p className="text-xs text-indigo-900 dark:text-indigo-200 leading-relaxed">
+              <strong>Shared analysis.</strong> This opens with the sender&apos;s plan, ask price and assumptions. Anything you change stays on your device.
+              {shared.ref && optimizerBest && optimizerBest.id === (shared.plan.planId ?? optimizerBest.id) &&
+                Math.abs(optimizerBest.financials.profit - shared.ref.profit) > Math.max(1000, Math.abs(shared.ref.profit) * 0.01) && (
+                <> When it was shared, this plan showed {formatCurrency(shared.ref.profit)}; today&apos;s parcel and comp data gives {formatCurrency(optimizerBest.financials.profit)}.</>
+              )}
+            </p>
+          </div>
+        )}
+
+        {/* ── Verdict rail + tabbed sections ──────────────────────────────────
+            The board prices the scenarios and hands its parts to pageShell,
+            which pins the verdict on wide screens and stacks it on phones. */}
+        {effectiveProperty && planReady ? (
+          <ScenarioBoard
+            key={planReadyKey}
+            initialPlanId={boardSeed.planId}
+            initialOverrides={boardSeed.overrides}
+            onPlanIdChange={setPlanId}
+            planSaved={planKey != null && !!savedPlans[planKey]?.planId}
+            property={effectiveProperty}
+            zoning={zoning.record}
+            zoningResearching={zoning.researching}
+            site={siteCap}
+            siteChecking={design?.checking ?? canDesign}
+            tier={qualityTier}
+            costPerSqft={costPerSqft}
+            financing={financing}
+            onCostPerSqftChange={setCostPerSqft}
+            onFinancingChange={setFinancing}
+            onBestChange={setOptimizerBest}
+            onOverridesChange={setQuickPins}
+            moreAssumptions={moreAssumptions}
+            onVisualize={canDesign ? () => openTab("design") : undefined}
+            renderLayout={pageShell}
+            onOpenSite={() => openTab("site")}
+          />
+        ) : (
+          pageShell(null)
+        )}
 
         {/* Hidden LenderReport for PDF */}
         {coreAnalyses.length > 0 && (() => {

@@ -95,7 +95,13 @@ export interface PropertyData {
   /** Bulk limits for THIS lot from live zoning research. Set by the property
    *  page at analysis time (never persisted) so both engines size the house
    *  by the city's real floor-area and coverage limits. */
-  zoningLimits?: { far: number | null; coveragePct: number | null; heightFt: number | null } | null;
+  zoningLimits?: {
+    far: number | null;
+    coveragePct: number | null;
+    heightFt: number | null;
+    /** What the site plan fits as one simple house on the real lot, when known. */
+    siteFitSqft?: number | null;
+  } | null;
   /** Geocoded coordinates — used for Permit Radar and map features. */
   lat?: number;
   lng?: number;

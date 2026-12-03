@@ -821,7 +821,8 @@ function getMaxBuildableSqft(property: PropertyData, strategy: Strategy): number
 
   switch (strategy) {
     case "fresh_build":
-      return Math.min(lotSize * far, maxFootprint * 2.5); // up to 2.5 stories
+      // up to 2.5 stories, and no more than the site plan fits on the real lot
+      return Math.min(lotSize * far, maxFootprint * 2.5, property.zoningLimits?.siteFitSqft ?? Infinity);
     case "split_build": {
       const lotsCount = lotSize >= 12000 ? 2 : 1;
       const perLotSize = lotSize / lotsCount;

@@ -21,7 +21,7 @@ import {
   type SitePlan,
 } from "./types";
 import { LEVEL_FT } from "./terrain";
-import { bbox, edgeLengths, fitHouse, frontBoundaryY, insetShape, polygonArea, rearBoundaryY, type EdgeKind, type Pt } from "./parcel";
+import { bbox, edgeLengths, fitHouse, fitWing, frontBoundaryY, insetShape, polygonArea, rearBoundaryY, type EdgeKind, type Pt } from "./parcel";
 
 const BAY_W = 12; // ft of garage width per car
 const GARAGE_D = 23; // ft garage depth
@@ -136,14 +136,31 @@ export function computeSitePlan(
   // On a real outline the house has to be found a place inside the envelope;
   // an odd shape may hold less than its area suggests.
   const strips = shape?.keepClear ?? [];
-  const fitted = envelopePolygon ? fitHouse(envelopePolygon, footprint, { avoid: strips }) : null;
+  let fitted = envelopePolygon ? fitHouse(envelopePolygon, footprint, { avoid: strips }) : null;
+  // When one rectangle can't hold the footprint, try an L: a main block plus a
+  // wing against its side or back. A slightly smaller main block sometimes
+  // leaves room for a much bigger wing, so a few splits are tried.
+  let wing: Rect | null = null;
+  if (envelopePolygon && fitted && picks.massing !== "bar" && fitted.w * fitted.h < footprint * 0.97) {
+    let bestTotal = fitted.w * fitted.h;
+    const mainFull = fitted;
+    for (const share of [1, 0.85, 0.7, 0.55]) {
+      const main = share === 1 ? mainFull : fitHouse(envelopePolygon, mainFull.w * mainFull.h * share, { avoid: strips });
+      if (!main) continue;
+      const mainArea = main.w * main.h;
+      const w = fitWing(envelopePolygon, main, footprint - mainArea, { avoid: strips });
+      const total = mainArea + (w ? w.w * w.h : 0);
+      if (w && total > bestTotal + 40) { bestTotal = total; fitted = main; wing = w; }
+    }
+  }
   // What the lot would hold with no pipes in the way, to say what they cost.
   const fittedFree = envelopePolygon && strips.length ? fitHouse(envelopePolygon, footprint) : null;
   const dims = fitted ?? (envelopePolygon ? { w: 0, h: 0 } : barFor(footprint));
   const hw = r1(dims.w);
   const hh = r1(dims.h);
   const footprintWanted = footprint;
-  footprint = hw * hh;
+  const wingSqft = wing ? (wing as Rect).w * (wing as Rect).h : 0;
+  footprint = hw * hh + wingSqft;
 
   // Garage sits at the end away from the side street unless its doors face that street.
   const garageOnLeft = picks.garageDoors === "side_street" ? streetLeft : !streetLeft;
@@ -195,7 +212,7 @@ export function computeSitePlan(
   // ── Program ────────────────────────────────────────────────────────────────
   const mainFinished = Math.max(0, footprint - garageSqft);
   const upperW = upperEnvelope ? Math.max(0, Math.min(house.x + house.w, upperEnvelope.x + upperEnvelope.w) - Math.max(house.x, upperEnvelope.x)) : house.w;
-  const upperFloorSqft = picks.levels > 1 ? upperW * house.h : 0;
+  const upperFloorSqft = picks.levels > 1 ? upperW * house.h + wingSqft : 0;
   const basementSqft = picks.basement ? mainFinished * BASEMENT_SHARE : 0;
   const totalSqft = Math.round(mainFinished + upperFloorSqft * (picks.levels - 1) + basementSqft);
   const roof = effectiveRoof(picks);
@@ -205,7 +222,7 @@ export function computeSitePlan(
   const aboveGroundSqft = mainFinished + upperFloorSqft * (picks.levels - 1);
   if (strips.length) {
     const names = [...new Set(strips.map((k) => k.label))].join(", ");
-    const lost = fittedFree && fitted ? Math.round(fittedFree.w * fittedFree.h - fitted.w * fitted.h) : 0;
+    const lost = fittedFree && fitted ? Math.max(0, Math.round(fittedFree.w * fittedFree.h - footprint)) : 0;
     warnings.push(
       `City utility mains cross this lot (${names}). The house is kept ${strips[0].halfFt} ft clear of each line${lost > 50 ? `, which costs about ${fmt(lost)} sf of footprint` : ""}. The line positions come from the city's map and the clearance is an assumption: the recorded easement in the title report sets the real no-build width, and the city may need a pipe moved or protected before it approves a new house.`,
     );
@@ -214,7 +231,9 @@ export function computeSitePlan(
   const shapeLimited = Boolean(shape) && footprint < footprintWanted * 0.97 && totalSqft < target * 0.95;
   if (shapeLimited) {
     warnings.push(
-      `${fmt(target)} sf doesn't fit as a simple rectangle: this lot's shape leaves room for a ${Math.round(hw)} × ${Math.round(hh)} ft footprint, about ${fmt(totalSqft)} sf on ${picks.levels} level${picks.levels > 1 ? "s" : ""}${picks.basement ? " plus a lower level" : ""}. ${strips.length ? "Facing the other street, an L-shaped house" : "An L-shaped or angled house"}, another level or a lower level would hold more.`,
+      wing
+        ? `${fmt(target)} sf doesn't fit even as an L-shape: the lot leaves room for a ${Math.round(hw)} × ${Math.round(hh)} ft main block and a ${Math.round((wing as Rect).w)} × ${Math.round((wing as Rect).h)} ft wing, about ${fmt(totalSqft)} sf on ${picks.levels} level${picks.levels > 1 ? "s" : ""}${picks.basement ? " plus a lower level" : ""}.${picks.basement ? "" : " A lower level would add more."}`
+        : `${fmt(target)} sf doesn't fit as a single rectangle: this lot's shape leaves room for a ${Math.round(hw)} × ${Math.round(hh)} ft footprint, about ${fmt(totalSqft)} sf on ${picks.levels} level${picks.levels > 1 ? "s" : ""}${picks.basement ? " plus a lower level" : ""}. ${picks.massing === "bar" ? "Letting the plan use an L-shape" : "Another level"}${picks.basement ? "" : " or a lower level"} would hold more.`,
     );
   }
   if (farCapSqft && target < picks.targetSqft) {
@@ -256,7 +275,7 @@ export function computeSitePlan(
     if (Math.abs(depthRise) >= LEVEL_FT) bits.push(`${Math.round(Math.abs(depthRise))} ft from ${depthRise > 0 ? "the street up to the back" : "the back up to the street"}`);
     warnings.push(
       `The ground rises ${bits.join(" and ")}. The plan is drawn flat: on a slope the downhill side shows more wall, and most cities measure height from existing grade, which can cost usable height.${
-        depthRise <= -6 || Math.abs(cross) >= 8 ? " A partly buried lower level that opens on the downhill side suits this lot." : ""
+        !picks.basement && (depthRise <= -6 || Math.abs(cross) >= 8) ? " A partly buried lower level that opens on the downhill side suits this lot." : ""
       }`,
     );
   }
@@ -303,6 +322,7 @@ export function computeSitePlan(
 
   return {
     lot: { w: W, d: D, areaSqft: Math.round(lotArea) },
+    wing,
     shape,
     envelopePolygon: envelopePolygon && envelopePolygon.length >= 3 ? envelopePolygon.map(([x, y]) => [r1(x), r1(y)] as [number, number]) : null,
     envelope,
@@ -473,6 +493,7 @@ export function sitePlanSvg(
   if (plan.upperEnvelope && !shape) {
     parts.push(rect(plan.upperEnvelope, `fill="none" stroke="#2b5c3c" stroke-width="0.5" stroke-dasharray="1.5 1.5"`));
   }
+  if (plan.wing) parts.push(rect(plan.wing, `fill="#cfe0d4" stroke="#2b5c3c" stroke-width="1"`));
   if (plan.driveway) {
     const d = plan.driveway;
     parts.push(rect({ x: d.x, y: d.y, w: d.w, h: d.h }, `fill="#c9c6bd" stroke="none"`));

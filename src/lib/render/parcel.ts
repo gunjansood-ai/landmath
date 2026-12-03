@@ -276,7 +276,14 @@ export function fitHouse(env: Pt[], area: number, opts: { minSide?: number; minA
   const ratios = [1.5, 1.25, 1.8, 1.0, 2.2, 0.8, 2.7, 0.62];
   const step = Math.max(1, Math.min(3, (bb.x1 - bb.x0) / 40));
   const cx = (bb.x0 + bb.x1) / 2;
-  for (let a = area; a >= minArea; a *= 0.96) {
+  // Try the asked-for size, then walk down a ladder anchored to the envelope
+  // (not to the ask), so two different asks that both overshoot land on the
+  // same house.
+  const envArea = Math.abs(polygonArea(env));
+  const sizes: number[] = [area];
+  for (let a = envArea; a >= minArea; a *= 0.97) if (a < area) sizes.push(a);
+  for (const a of sizes) {
+    if (a < minArea) break;
     for (const ratio of ratios) {
       const w = Math.sqrt(a * ratio), h = a / w;
       if (w < minSide || h < minSide || w > bb.x1 - bb.x0 || h > bb.y1 - bb.y0) continue;
@@ -359,6 +366,66 @@ export function frontChoices(ringEN: Pt[], streetsByEdge: (string | null)[]): { 
   return [...by.entries()]
     .map(([k, v]) => ({ name: names.get(k) ?? k, lengthFt: Math.round(v.best), bearing: Math.round(v.bearing * 10) / 10 }))
     .sort((x, y) => y.lengthFt - x.lengthFt);
+}
+
+/**
+ * A wing for an L-shaped house: the largest rectangle (up to `maxArea`) that
+ * sits against the main block's left, right or back wall, inside the envelope
+ * and clear of any utility strip. Null when no worthwhile wing fits.
+ */
+export function fitWing(env: Pt[], main: Rect, maxArea: number, opts: { avoid?: KeepClear[]; minSide?: number } = {}): Rect | null {
+  if (env.length < 3 || maxArea < 150) return null;
+  const minSide = opts.minSide ?? 12;
+  const avoid = (opts.avoid ?? []).filter((k) => k.halfFt > 0 && k.pts.length >= 2);
+  const ok = (r: Rect) => rectInside(r, env) && avoid.every((k) => !stripHitsRect(k, r));
+  const bb = bbox(env);
+  const step = 3;
+  let best: Rect | null = null;
+  let bestArea = 150;
+  const consider = (r: Rect) => {
+    const a = r.w * r.h;
+    if (a > bestArea + 0.5) { bestArea = a; best = r; }
+  };
+  // Side wings: fixed against the main block's left or right wall, any height
+  // that shares at least `minSide` of that wall; grow outward as far as it fits.
+  for (const dir of [1, -1] as const) {
+    for (let y = bb.y0; y + minSide <= bb.y1; y += step) {
+      for (let h = minSide; y + h <= bb.y1 + 1e-6; h += step) {
+        const shared = Math.min(y + h, main.y + main.h) - Math.max(y, main.y);
+        if (shared < minSide) continue;
+        const maxW = Math.min(maxArea / h, dir === 1 ? bb.x1 - (main.x + main.w) : main.x - bb.x0);
+        let w = 0;
+        for (let t = minSide; t <= maxW + 1e-6; t += step) {
+          const r = { x: dir === 1 ? main.x + main.w : main.x - t, y, w: t, h };
+          if (!ok(r)) break;
+          w = t;
+        }
+        // Use the last of the allowance when the grid stopped just short.
+        if (w >= minSide && maxW - w > 0.5 && maxW - w < step) {
+          const r = { x: dir === 1 ? main.x + main.w : main.x - maxW, y, w: maxW, h };
+          if (ok(r)) w = maxW;
+        }
+        if (w >= minSide) consider({ x: dir === 1 ? main.x + main.w : main.x - w, y, w, h });
+      }
+    }
+  }
+  // Rear wing: against the back wall, growing toward the rear lot line.
+  for (let x = bb.x0; x + minSide <= bb.x1; x += step) {
+    for (let w = minSide; x + w <= bb.x1 + 1e-6; w += step) {
+      const shared = Math.min(x + w, main.x + main.w) - Math.max(x, main.x);
+      if (shared < minSide) continue;
+      const maxH = Math.min(maxArea / w, bb.y1 - (main.y + main.h));
+      let h = 0;
+      for (let t = minSide; t <= maxH + 1e-6; t += step) {
+        if (!ok({ x, y: main.y + main.h, w, h: t })) break;
+        h = t;
+      }
+      if (h >= minSide && maxH - h > 0.5 && maxH - h < step && ok({ x, y: main.y + main.h, w, h: maxH })) h = maxH;
+      if (h >= minSide) consider({ x, y: main.y + main.h, w, h });
+    }
+  }
+  const b = best as Rect | null;
+  return b ? { x: r1(b.x), y: r1(b.y), w: r1(b.w), h: r1(b.h) } : null;
 }
 
 /** Lowest boundary crossing of the vertical line x = `x` (the lot line you hit walking toward the front). */

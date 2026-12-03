@@ -126,6 +126,9 @@ export interface DesignPicks {
   streetSetting: StreetSetting;
   /** Name of the street that meets the front street opposite the house (tee only). */
   facingStreetName: string;
+  /** "auto" lets the plan add a wing (an L-shape) when a plain rectangle
+   *  can't hold the size; "bar" keeps it a single rectangle. */
+  massing: "auto" | "bar";
   /** Real parcel outline in the plan's frame; null = draw a frontage × depth rectangle. */
   lotShape: LotShape | null;
   /** Free-text extras ("reflecting pool in the entry court"). */
@@ -186,7 +189,10 @@ export interface SitePlan {
   envelope: Rect;
   /** Narrower envelope for upper floors, when the code steps them back. */
   upperEnvelope: Rect | null;
+  /** The main block. With a wing, the house is the two rectangles together. */
   house: Rect;
+  /** Second block of an L-shaped house, against the main block's side or back. */
+  wing: Rect | null;
   garage: Rect | null;
   driveway: { from: "front" | "side_street"; x: number; y: number; w: number; h: number } | null;
   /** Front door position on the house outline. */

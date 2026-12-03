@@ -14,7 +14,7 @@ import {
   Trophy, ChevronDown, ChevronUp, Scale, TrendingUp, Clock,
   AlertTriangle, ExternalLink, Layers, Home, Building2, Hammer,
   CircleDollarSign, KeyRound, SlidersHorizontal, HelpCircle, ArrowUpToLine, Undo2,
-  MapPin, BookmarkCheck, Sparkles,
+  MapPin, BookmarkCheck, Sparkles, Loader2,
 } from "lucide-react";
 import type { PropertyData, QualityTier, FinancingConfig } from "@/store/useStore";
 import { formatCurrency, getDefaultSellPricePerSqft } from "@/lib/calculations";
@@ -27,6 +27,7 @@ import {
   type ScenarioExit,
   type ScenarioForm,
   type FitLevel,
+  type SiteCapacity,
 } from "@/lib/optimizer";
 
 const FORM_ICON: Record<ScenarioForm, typeof Home> = {
@@ -402,6 +403,101 @@ function TweakField({
   );
 }
 
+const BINDING_TEXT: Record<string, string> = {
+  code: "the zoning limits",
+  shape: "the lot's shape",
+  pipes: "the city utility mains crossing the lot",
+  shape_pipes: "the lot's shape and the city utility mains crossing it",
+  market: "what homes nearby support",
+  pinned: "the size you typed",
+};
+
+/**
+ * "How solid is this?" — the confidence score with its reasons, the weakest
+ * input called out, and which limit set the house size. Sits next to the
+ * profit so the caveats are read with the number, not three screens later.
+ */
+function DealChecks({
+  s, codeCapSqft, site, siteChecking, zoningResearching,
+}: {
+  s: ScenarioResult;
+  codeCapSqft: number | null;
+  site: SiteCapacity | null;
+  siteChecking?: boolean;
+  zoningResearching?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const weakest = s.confidenceDrivers[0] ?? null;
+  const rest = s.confidenceDrivers.slice(1);
+  const tone =
+    s.confidenceLabel === "High" ? "bg-emerald-500" : s.confidenceLabel === "Medium" ? "bg-amber-500" : "bg-red-500";
+  const newHouse = s.form === "sfr" && s.lots === 1;
+  return (
+    <div className="rounded-2xl border border-gray-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-800">
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="text-sm font-semibold text-gray-900 dark:text-white">How solid is this?</p>
+        <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">
+          {s.confidenceLabel} confidence · {s.confidence}/100
+        </p>
+      </div>
+      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-slate-700" role="img" aria-label={`Confidence ${s.confidence} out of 100`}>
+        <div className={`h-full rounded-full ${tone}`} style={{ width: `${s.confidence}%` }} />
+      </div>
+
+      {weakest ? (
+        <div className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 dark:bg-amber-900/20">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300">Weakest input</p>
+          <p className="mt-0.5 text-sm leading-snug text-amber-950 dark:text-amber-100">{weakest.label}.</p>
+          {weakest.kind === "price" && s.priceSwing10 ? (
+            <p className="mt-1 text-xs leading-snug text-amber-900/90 dark:text-amber-200/90">
+              A 10% lower sale price takes about {formatCurrency(s.priceSwing10)} off the profit. Type your own $/sqft in Assumptions to firm this up.
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <p className="mt-3 text-xs text-gray-600 dark:text-gray-300">Nothing is holding this back: the price, zoning and site inputs are all well supported.</p>
+      )}
+
+      {newHouse && s.sizeBinding && (
+        <p className="mt-3 text-xs leading-relaxed text-gray-700 dark:text-gray-300">
+          <span className="font-semibold text-gray-900 dark:text-white">House size {s.totalBuildSqft.toLocaleString()} sqft</span>, set by {BINDING_TEXT[s.sizeBinding]}.
+          {s.sizeBinding !== "code" && codeCapSqft ? <> The code would allow {codeCapSqft.toLocaleString()}.</> : null}
+          {s.sizeBinding === "pinned" && site && s.totalBuildSqft > site.fitSqft * 1.03 ? <> A simple plan fits about {site.fitSqft.toLocaleString()} on this lot.</> : null}
+        </p>
+      )}
+      {(siteChecking || zoningResearching) && (
+        <p className="mt-2 flex items-center gap-1.5 text-xs text-blue-700 dark:text-blue-300">
+          <Loader2 size={12} className="animate-spin" />
+          {zoningResearching ? "Reading the city's zoning code. The numbers will update." : "Checking the lot's shape, slope and utilities. The size may change."}
+        </p>
+      )}
+
+      {rest.length > 0 && (
+        <>
+          <button
+            onClick={() => setOpen(!open)}
+            aria-expanded={open}
+            className="mt-3 flex w-full items-center justify-between rounded-lg py-1.5 text-left text-xs font-semibold text-gray-700 dark:text-gray-200"
+          >
+            {rest.length} more thing{rest.length > 1 ? "s" : ""} lowering confidence
+            {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+          {open && (
+            <ul className="mt-1 space-y-1.5">
+              {rest.map((d) => (
+                <li key={d.label} className="flex items-start justify-between gap-3 text-xs leading-snug text-gray-700 dark:text-gray-300">
+                  <span>{d.label}</span>
+                  <span className="shrink-0 tabular-nums text-gray-500 dark:text-gray-400">−{d.points}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 const LIMIT_SOURCE_LABEL: Record<string, string> = {
   verified: "verified by hand against the code",
   researched: "read from the city's code, not hand-verified",
@@ -413,8 +509,17 @@ export default function ScenarioBoard({
   property, tier, costPerSqft, financing,
   onCostPerSqftChange, onFinancingChange, onBestChange, onOverridesChange,
   moreAssumptions, initialPlanId, initialOverrides, onPlanIdChange, planSaved, onVisualize,
-  zoning, zoningResearching,
+  zoning, zoningResearching, site, siteChecking, renderLayout, onOpenSite,
 }: {
+  /** Opens the Site section (plan, outline, utility mains). */
+  onOpenSite?: () => void;
+  /** What the site plan fits on the real lot; sizes the single-house scenarios. */
+  site?: SiteCapacity | null;
+  /** True while the lot's outline, slope and utilities are still being looked up. */
+  siteChecking?: boolean;
+  /** Lay the board's parts out yourself (the property page's summary rail and tabs).
+   *  Without it the parts stack in one column. */
+  renderLayout?: (parts: { verdict: React.ReactNode; checks: React.ReactNode; numbers: React.ReactNode; assumptions: React.ReactNode; plays: React.ReactNode }) => React.ReactNode;
   /** Researched zoning for this district; sizes every scenario by the city's real limits. */
   zoning?: ZoningRecord | null;
   /** True while this district's code is being read for the first time. */
@@ -469,8 +574,8 @@ export default function ScenarioBoard({
   );
 
   const report = useMemo(
-    () => optimizeProperty(property, tier, costPerSqft, financing, overrides, zoning),
-    [property, tier, costPerSqft, financing, overrides, zoning],
+    () => optimizeProperty(property, tier, costPerSqft, financing, overrides, zoning, site),
+    [property, tier, costPerSqft, financing, overrides, zoning, site],
   );
 
   // User-promoted scenario: LandMath still sorts by its recommendation, but
@@ -502,6 +607,19 @@ export default function ScenarioBoard({
 
   const env = report.envelopeSummary;
 
+  // What the site costs: the single new house as the lot really holds it,
+  // against the same house at the full zoning allowance. Shown whenever the
+  // lot's shape or utility mains are what limit the size.
+  const siteGap = useMemo(() => {
+    if (!site) return null;
+    const one = (r: typeof report) => r.all.find((x) => x.form === "sfr" && x.lots === 1 && x.exit === "sell") ?? null;
+    const fitted = one(report);
+    if (!fitted || !(fitted.sizeBinding === "shape" || fitted.sizeBinding === "pipes" || fitted.sizeBinding === "shape_pipes")) return null;
+    const full = one(optimizeProperty(property, tier, costPerSqft, financing, overrides, zoning, null));
+    if (!full || full.totalBuildSqft <= fitted.totalBuildSqft) return null;
+    return { fitted, full };
+  }, [report, site, property, tier, costPerSqft, financing, overrides, zoning]);
+
   // The hero is expanded up top — the ranked list shows the OTHER top 3,
   // with the rest behind a "show all" toggle. When the user has promoted a
   // scenario, LandMath's own pick shows in the list with a badge.
@@ -513,8 +631,10 @@ export default function ScenarioBoard({
   const hiddenCount = others.length - 3;
   const tweaksActive = sellPpsfOverride != null || buildSqftOverride != null || timelineOverride != null;
 
-  return (
-    <section className="mb-6">
+  const split = Boolean(renderLayout);
+
+  const verdictPart = (
+    <>
       {/* ── Verdict hero — LandMath's pick, or the user's promoted plan ──── */}
       {hero ? (
         <div className={`rounded-3xl overflow-hidden text-white shadow-lg bg-gradient-to-br ${
@@ -590,7 +710,7 @@ export default function ScenarioBoard({
               <ConfidencePill s={hero} />
               <FeasBadge s={hero} />
               <FitPill s={hero} />
-              <span className="text-[10px] text-white/70">
+              <span className="text-[11px] text-white/80">
                 {hero.totalUnits} unit{hero.totalUnits > 1 ? "s" : ""} · {hero.totalBuildSqft.toLocaleString()} sqft new
               </span>
             </div>
@@ -606,6 +726,7 @@ export default function ScenarioBoard({
               </button>
             )}
           </div>
+          {!split && (
           <button
             onClick={() => setBestOpen(!bestOpen)}
             className="w-full px-5 py-2.5 bg-black/15 text-left flex items-center justify-between text-xs font-semibold text-white/90"
@@ -613,7 +734,8 @@ export default function ScenarioBoard({
             {heroIsUserPick ? "Full numbers for your plan" : "Why this wins + full numbers"}
             {bestOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           </button>
-          {bestOpen && (
+          )}
+          {!split && bestOpen && (
             <div className="bg-white dark:bg-slate-800 text-gray-900 dark:text-white">
               <ScenarioDetail s={hero} />
             </div>
@@ -632,6 +754,26 @@ export default function ScenarioBoard({
               : `None of the ${report.all.length} legal development scenarios pencil at the current ask.`}
             {" "}Try lowering the acquisition price (tap the Ask chip above) to find your maximum viable offer.
           </p>
+        </div>
+      )}
+
+      {/* ── What the site costs ───────────────────────────────────────────── */}
+      {siteGap && (
+        <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 dark:border-amber-800/50 dark:bg-amber-900/20">
+          <p className="text-sm font-semibold text-amber-950 dark:text-amber-100">The lot itself limits this deal</p>
+          <p className="mt-1 text-xs leading-relaxed text-amber-900 dark:text-amber-100">
+            One new house is held to <strong>{siteGap.fitted.totalBuildSqft.toLocaleString()} sqft</strong> by {BINDING_TEXT[siteGap.fitted.sizeBinding ?? "shape"]}:{" "}
+            <strong>{formatCurrency(siteGap.fitted.financials.profit)}</strong>. At the {siteGap.full.totalBuildSqft.toLocaleString()} sqft the zoning allows it
+            would be <strong>{formatCurrency(siteGap.full.financials.profit)}</strong>.
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-amber-900/90 dark:text-amber-200/90">
+            That is the best of the designs tested{site?.label ? <>: {site.label}</> : null}. If your architect can fit more, type a build size in Assumptions and the verdict re-prices.
+          </p>
+          {onOpenSite && (
+            <button onClick={onOpenSite} className="mt-2 inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-amber-900 underline underline-offset-2 dark:text-amber-200">
+              <MapPin size={12} /> See the site plan
+            </button>
+          )}
         </div>
       )}
 
@@ -654,6 +796,24 @@ export default function ScenarioBoard({
         </div>
       )}
 
+    </>
+  );
+
+  const checksPart = hero ? (
+    <DealChecks s={hero} codeCapSqft={env.maxBuildSqft} site={env.site} siteChecking={siteChecking} zoningResearching={zoningResearching} />
+  ) : null;
+
+  const numbersPart = hero ? (
+    <div className="rounded-2xl border border-gray-100 bg-white dark:border-slate-700 dark:bg-slate-800 overflow-hidden">
+      <p className="px-4 pt-3 text-sm font-semibold text-gray-900 dark:text-white">
+        {heroIsUserPick ? "Full numbers for your plan" : "Why this wins, and the full numbers"}
+      </p>
+      <ScenarioDetail s={hero} />
+    </div>
+  ) : null;
+
+  const assumptionsPart = (
+    <>
       {/* ── Assumptions — the ONE place for every input ────────────────────
           Prominent, directly under the verdict: the numbers investors argue
           about most up top; everything else behind "More assumptions".
@@ -790,6 +950,11 @@ export default function ScenarioBoard({
         </p>
       </div>
 
+    </>
+  );
+
+  const playsPart = (
+    <>
       {/* ── Exit filter ──────────────────────────────────────────────────── */}
       {report.scenarios.length > 0 && (
         <div className="flex gap-1 bg-gray-100 dark:bg-slate-700 p-1 rounded-xl mt-4 mb-3">
@@ -865,6 +1030,18 @@ export default function ScenarioBoard({
           )}
         </div>
       )}
+    </>
+  );
+
+  if (renderLayout) {
+    return <>{renderLayout({ verdict: verdictPart, checks: checksPart, numbers: numbersPart, assumptions: assumptionsPart, plays: playsPart })}</>;
+  }
+  return (
+    <section className="mb-6">
+      {verdictPart}
+      {checksPart && <div className="mt-3">{checksPart}</div>}
+      {assumptionsPart}
+      {playsPart}
     </section>
   );
 }

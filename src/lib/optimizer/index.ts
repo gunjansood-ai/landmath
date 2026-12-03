@@ -91,7 +91,42 @@ export interface EnvelopeLimits {
   source: LimitSource;
 }
 
+/**
+ * What the site plan says physically fits on THIS lot as one simple house,
+ * after the real parcel outline, per-edge setbacks and any utility mains.
+ * Comes from the page's site lookup; absent = only the code limits apply.
+ */
+export interface SiteCapacity {
+  /** Finished sqft a simple rectangular house holds at the chosen levels. */
+  fitSqft: number;
+  /** The same with no utility mains in the way (null = no mains on the lot). */
+  fitNoPipesSqft: number | null;
+  /** Utility mains crossing the lot. */
+  pipes: number;
+  /** Of fitSqft, lower-level (daylight basement) area. It sells for less than main-floor area. */
+  lowerSqft?: number;
+  /** The design that gives fitSqft, in words. */
+  label?: string | null;
+}
+
+/** A finished lower level is worth less per sqft than the floors above it. */
+export const LOWER_LEVEL_VALUE = 0.6;
+
+/** Which limit set the size of a new single house. */
+export type SizeBinding = "code" | "shape" | "pipes" | "shape_pipes" | "market" | "pinned";
+
+export interface ConfidenceDriver {
+  /** Plain-English reason confidence was reduced. */
+  label: string;
+  /** Points taken off (out of 100). */
+  points: number;
+  /** What kind of input this is, for grouping. */
+  kind: "price" | "zoning" | "site" | "market" | "scale" | "data";
+}
+
 export interface DevelopmentEnvelope {
+  /** Site-plan capacity for one house on the whole lot, when known. */
+  site: SiteCapacity | null;
   /** Researched district record feeding the limits below, if one is cached. */
   zoning: ZoningRecord | null;
   /** Bulk limits for a lot of this size (lot-size bands resolved). */
@@ -182,6 +217,12 @@ export interface ScenarioResult {
   feasibility: "permitted" | "conditional";
   confidence: number;             // 0–100
   confidenceLabel: "High" | "Medium" | "Low";
+  /** Everything that lowered confidence, biggest first. The first entry is the weakest input. */
+  confidenceDrivers: ConfidenceDriver[];
+  /** What a 10% lower sale price does to profit (sell exits; null otherwise). */
+  priceSwing10: number | null;
+  /** For a new single house: which limit set its size. */
+  sizeBinding: SizeBinding | null;
   score: number;                  // risk-adjusted ranking metric
   /** Neighborhood-context fit — gates the headline pick and scales the score. */
   fit: NeighborhoodFit;
@@ -215,6 +256,8 @@ export interface OptimizerReport {
     limits: EnvelopeLimits;
     /** Most floor area the envelope allows on the whole lot (null = no lot size). */
     maxBuildSqft: number | null;
+    /** Site-plan capacity used for single-house scenarios, when known. */
+    site: SiteCapacity | null;
   };
   citations: Citation[];
 }
@@ -249,7 +292,7 @@ const CAP_RATE = { sfr: 5.8, plex: 5.6, townhome: 5.6, multifamily: 5.4 };
 /** FAR assumed for a detached house when the code gives none (legacy parity). */
 export const ASSUMED_SFR_FAR = 0.5;
 
-export function computeEnvelope(property: PropertyData, zoning?: ZoningRecord | null): DevelopmentEnvelope {
+export function computeEnvelope(property: PropertyData, zoning?: ZoningRecord | null, site?: SiteCapacity | null): DevelopmentEnvelope {
   const zrec = zoning ?? null;
   const rule = lookupZoning({
     state: property.state, city: property.city, code: property.zoningCode,
@@ -323,6 +366,7 @@ export function computeEnvelope(property: PropertyData, zoning?: ZoningRecord | 
   };
 
   return {
+    site: site && site.fitSqft > 0 ? site : null,
     zoning: zrec, limitsFor,
     rule, stateLaw, minLotSqft, maxLots, maxUnitsPerLot, maxUnitsByDensity,
     maxAdusPerLot,
@@ -725,9 +769,17 @@ export function evaluateScenario(
   // ── Program: units & sqft ──────────────────────────────────────────────────
   const perLotCap = env.perLotBuildableCap(perLot);
   const limits = env.limitsFor(perLot);
+  // Code cap for one house on the whole lot, to judge how tight the site is.
+  const wholeLot = property.lotSizeSqft || 0;
+  const siteCodeCapWhole = wholeLot > 0 ? Math.min(wholeLot * (env.limitsFor(wholeLot).far ?? ASSUMED_SFR_FAR), env.perLotBuildableCap(wholeLot)) : 0;
   // Detached-house floor area: the code's FAR when we know it, else the
   // long-standing 0.5 assumption.
   const sfrFar = limits.far ?? ASSUMED_SFR_FAR;
+  let sizeBinding: SizeBinding | null = null;
+  let pinnedOverFit = false;
+  let siteFitUsed: number | null = null;
+  let siteCodeCap = 0;
+  let lowerSqftBuilt = 0;
   let mainSqftPerLot = 0;
   const aduSqftPerLot = raw.adusPerLot * UNIT_SQFT.adu;
   let unitSqft = 0;
@@ -739,7 +791,12 @@ export function evaluateScenario(
       // arbitrary 3,400 sqft cap shrank a 12,466 sqft Bellevue lot to a
       // 3,400 sqft house and flipped a $1.3M teardown win into a fake loss
       // (regression found at 10728 NE 26th St).
-      let cap = Math.min(perLot * sfrFar, perLotCap);
+      const codeCap = Math.min(perLot * sfrFar, perLotCap);
+      // What the site plan says physically fits (real outline, setbacks,
+      // utility mains). Only known for one house on the whole lot.
+      const fit = raw.lots === 1 && env.site ? env.site.fitSqft : null;
+      let cap = fit !== null ? Math.min(codeCap, fit) : codeCap;
+      sizeBinding = fit !== null && fit < codeCap * 0.97 ? siteBinding(env.site!, codeCap) : "code";
       // Same neighborhood guardrail the legacy engine applies: don't model a
       // house materially bigger than what the surrounding comps support.
       if (property.neighborhood) {
@@ -748,13 +805,24 @@ export function evaluateScenario(
           neighborhood: property.neighborhood,
           maxBuildableByZoning: cap,
         });
-        if (g.size.medianSqft) cap = g.size.safeMaxSqft;
+        if (g.size.medianSqft && g.size.safeMaxSqft < cap - 1) { cap = g.size.safeMaxSqft; sizeBinding = "market"; }
       }
-      // User-pinned build size wins over the neighborhood guardrail (it's an
-      // explicit choice) but never over the zoning envelope.
-      mainSqftPerLot = overrides?.sfrBuildSqft && overrides.sfrBuildSqft > 0
-        ? Math.min(overrides.sfrBuildSqft, Math.min(perLot * sfrFar, perLotCap))
-        : cap;
+      // User-pinned build size wins over the neighborhood guardrail and the
+      // simple-plan fit (an architect may fit more than a rectangle), but
+      // never over the zoning envelope.
+      if (overrides?.sfrBuildSqft && overrides.sfrBuildSqft > 0) {
+        mainSqftPerLot = Math.min(overrides.sfrBuildSqft, codeCap);
+        pinnedOverFit = fit !== null && mainSqftPerLot > fit * 1.03;
+        sizeBinding = mainSqftPerLot >= codeCap - 2 ? "code" : "pinned";
+      } else {
+        mainSqftPerLot = cap;
+      }
+      siteFitUsed = fit;
+      siteCodeCap = codeCap;
+      // When the fit relies on a lower level, that share of the house sells at a discount.
+      if (fit !== null && env.site?.lowerSqft && env.site.fitSqft > 0) {
+        lowerSqftBuilt = Math.round(mainSqftPerLot * Math.min(0.6, env.site.lowerSqft / env.site.fitSqft));
+      }
       if (mainSqftPerLot < 1400) return null; // lot too small to pencil a new house
       break;
     }
@@ -763,6 +831,8 @@ export function evaluateScenario(
       // capped at 3,500 sqft (house-with-ADU product sells mid-market, not
       // as a mega-home), ADUs at 1,000 sqft each on top.
       let cap = Math.min(perLot * sfrFar * 0.7, 3500, Math.max(0, perLotCap - aduSqftPerLot));
+      // The ADUs are separate small buildings; hold the main house to what the site plan fits.
+      if (raw.lots === 1 && env.site) cap = Math.min(cap, env.site.fitSqft);
       if (property.neighborhood) {
         const g = computeNeighborhoodGuardrails({
           strategy: "main_adu",
@@ -882,7 +952,8 @@ export function evaluateScenario(
   {
     switch (raw.form) {
       case "sfr":
-        revenue = raw.lots * mainSqftPerLot * ppsf;
+        // Lower-level area sells at a discount to the floors above.
+        revenue = raw.lots * (mainSqftPerLot - lowerSqftBuilt * (1 - LOWER_LEVEL_VALUE)) * ppsf;
         break;
       case "sfr_adu":
         revenue = raw.lots * (mainSqftPerLot * ppsf + aduSqftPerLot * ppsf * FORM_PRICE_MULT.adu);
@@ -1125,14 +1196,20 @@ export function evaluateScenario(
     ? { common: 0, present: 3, rare: 8, absent: 18, unverified: isAduForm ? 14 : 5 }
     // Renting an unusual product is less risky than selling it.
     : { common: 0, present: 2, rare: 4, absent: 10, unverified: isAduForm ? 7 : 3 };
-  confidence -= fitPenalty[fit.level];
+  const drivers: ConfidenceDriver[] = [];
+  const dock = (points: number, label: string, kind: ConfidenceDriver["kind"]) => {
+    if (points <= 0) return;
+    confidence -= points;
+    drivers.push({ label, points, kind });
+  };
+  dock(fitPenalty[fit.level], fit.level === "unverified" ? "Couldn't confirm anything like this has been built nearby" : `This kind of project is ${fit.level === "absent" ? "not found" : fit.level} nearby`, "market");
   if (fit.level === "common" || fit.level === "present") why.push(fit.summary);
   else notes.push(fit.summary);
 
   // Lot-split context: new lots much smaller than the street's typical lot.
   const medianLot = property.neighborhood?.medianLotSqft ?? null;
   if (raw.lots > 1 && medianLot && perLot < medianLot * 0.6) {
-    confidence -= 4;
+    dock(4, "New lots would be much smaller than the street's typical lot", "market");
     notes.push(
       `Each new lot (~${Math.round(perLot).toLocaleString()} sqft) would be ${Math.round((perLot / medianLot) * 100)}% of the typical lot nearby (${medianLot.toLocaleString()} sqft) — smaller than what this street is used to.`,
     );
@@ -1140,7 +1217,7 @@ export function evaluateScenario(
 
   const feasibility = combineFeasibility(raw.zoningVerdict, hazardFeasibilityFloor(property.hazards ?? null));
   if (feasibility === "not_allowed") return null; // hazard floor kills it
-  if (feasibility === "conditional") confidence -= 12;
+  if (feasibility === "conditional") dock(12, "Needs a discretionary approval, not allowed outright", "zoning");
   // Say so when the zoning envelope, not the market, set the size.
   if (!isFlip && !keepHouse && limits.source !== "assumed") {
     const perLotBuilt = mainSqftPerLot + aduSqftPerLot;
@@ -1159,19 +1236,59 @@ export function evaluateScenario(
   if (!env.rule && researched) {
     // Bulk limits are read from the code, but lot-split and unit counts still
     // come from generic parsing of the zone name.
-    confidence -= researched.tier === "verified" ? 8 : 14;
+    dock(researched.tier === "verified" ? 8 : 14, "Lot-split and unit-count rules come from generic parsing of the zone name", "zoning");
     notes.push(`Size limits for ${property.zoningCode} were read from the city's code${researched.tier === "verified" ? " and verified by hand" : " automatically (not hand-verified)"}; lot-split and unit counts use generic parsing. Verify with the city.`);
   }
-  else if (!env.rule) { confidence -= 25; notes.push(`Zoning code "${property.zoningCode}" not in the ${property.city} registry — feasibility uses generic parsing. Verify with the city.`); }
-  else if (env.rule.verified === "unverified") { confidence -= 18; notes.push("Zoning data for this district is UNVERIFIED against current code text — confirm before offering."); }
-  else if (env.rule.verified === "secondary") { confidence -= 5; }
-  if (!ppsfOverridden && ppsfInfo.source === "zip_premium") confidence -= 8;
-  if (!ppsfOverridden && ppsfInfo.source === "flat_fallback") { confidence -= 15; notes.push("Sale $/sqft uses a flat fallback (no local comps) — pull comps before trusting revenue."); }
-  if (raw.lots >= 3) confidence -= 8;
-  if (totalUnits >= 8) confidence -= 6;
-  if (raw.exit === "hold") confidence -= 4;
-  if (property.isKingCounty === false) confidence -= 10;
-  confidence -= hazardConfidencePenalty(property.hazards ?? null);
+  else if (!env.rule) { dock(25, "This zoning district isn't in LandMath's table and hasn't been read from the code", "zoning"); notes.push(`Zoning code "${property.zoningCode}" not in the ${property.city} registry — feasibility uses generic parsing. Verify with the city.`); }
+  else if (env.rule.verified === "unverified") { dock(18, "Zoning rules for this district are unverified against the current code", "zoning"); notes.push("Zoning data for this district is UNVERIFIED against current code text — confirm before offering."); }
+  else if (env.rule.verified === "secondary") { dock(5, "Zoning rules come from a secondary source, not the code text", "zoning"); }
+  // The sale price drives revenue more than any other input, so weak price
+  // evidence costs the most.
+  if (!ppsfOverridden && ppsfInfo.source === "zip_premium") {
+    dock(8, `Sale price is a ZIP-wide figure ($${ppsf.toLocaleString()}/sqft), not sales of new homes near this lot`, "price");
+    notes.push("Sale $/sqft comes from a ZIP-wide table, not nearby new-home sales. Check it against recent sales before trusting the revenue.");
+  }
+  if (!ppsfOverridden && ppsfInfo.source === "flat_fallback") { dock(15, "Sale price is a flat fallback with no local sales behind it", "price"); notes.push("Sale $/sqft uses a flat fallback (no local comps) — pull comps before trusting revenue."); }
+  // Site: what the plan found on the real lot.
+  if (!isFlip && env.site) {
+    if (env.site.pipes > 0) {
+      dock(8, `City utility mains cross the lot (${env.site.pipes}); easement widths aren't confirmed`, "site");
+    }
+    if (pinnedOverFit && siteFitUsed !== null) {
+      dock(6, `Build size is above the ${Math.round(siteFitUsed).toLocaleString()} sqft a simple plan fits on this lot`, "site");
+    } else if (raw.form !== "sfr" || raw.lots > 1) {
+      if (!keepHouse && (env.site.pipes > 0 || (siteCodeCapWhole > 0 && env.site.fitSqft < siteCodeCapWhole * 0.9))) {
+        dock(8, "This layout hasn't been tested against the lot's real shape" + (env.site.pipes > 0 ? " and utility mains" : ""), "site");
+      }
+    }
+  }
+  if (sizeBinding && sizeBinding !== "code" && sizeBinding !== "market" && sizeBinding !== "pinned" && siteFitUsed !== null) {
+    const what = sizeBinding === "pipes" ? "the city utility mains crossing it" : sizeBinding === "shape_pipes" ? "its shape and the city utility mains crossing it" : "its shape";
+    notes.push(
+      `Sized to what fits this lot${env.site?.label ? ` (${env.site.label})` : " as one house"}: about ${Math.round(siteFitUsed).toLocaleString()} sqft. The code allows ${Math.round(siteCodeCap).toLocaleString()}; the lot loses the rest to ${what}. If your architect can fit more, type a build size in Assumptions.`,
+    );
+  }
+  if (lowerSqftBuilt > 0) {
+    notes.push(
+      `About ${lowerSqftBuilt.toLocaleString()} sqft of this house is a daylight lower level, priced at ${Math.round(LOWER_LEVEL_VALUE * 100)}% of the main-floor $/sqft and built at the same cost. The total is kept within the floor-area limit; some codes don't count a lower level toward it, which would allow more. Confirm with the city.`,
+    );
+  }
+  if (raw.lots >= 3) dock(8, "Three or more lots: a longer, riskier subdivision", "scale");
+  if (totalUnits >= 8) dock(6, "Eight or more units: a bigger, slower project", "scale");
+  if (raw.exit === "hold") dock(4, "Hold value depends on rent and refinance assumptions", "market");
+  if (property.isKingCounty === false) dock(10, "Limited parcel and sales data outside King County", "data");
+  dock(hazardConfidencePenalty(property.hazards ?? null), "Mapped hazards on or near the lot", "site");
+  // Ranking uses the score as it always has; the BADGE is stricter. A verdict
+  // whose revenue rests on a table price can't be shown as "High", however
+  // clean the rest is.
+  const rankConfidence = Math.max(5, Math.min(95, Math.round(confidence)));
+  const priceDriver = drivers.find((d) => d.kind === "price");
+  const HIGH = 68;
+  if (priceDriver && confidence >= HIGH) {
+    priceDriver.points += confidence - (HIGH - 1);
+    confidence = HIGH - 1;
+  }
+  drivers.sort((a, b) => b.points - a.points);
   confidence = Math.max(5, Math.min(95, Math.round(confidence)));
 
   const confidenceLabel: ScenarioResult["confidenceLabel"] =
@@ -1182,7 +1299,7 @@ export function evaluateScenario(
   // An ADU we can't even verify nearby is scaled harder than other unknowns.
   const fitMult = fit.level === "unverified" && isAduForm ? 0.7 : FIT_SCORE_MULT[fit.level];
   const baseScore =
-    (fin.profit + holdBonus) * (0.45 + 0.55 * (confidence / 100)) *
+    (fin.profit + holdBonus) * (0.45 + 0.55 * (rankConfidence / 100)) *
     (1 + Math.min(0.15, (fin.annualizedRoi || 0) / 400));
   // Only scale GAINS down — shrinking a loss would make a bad fit look better.
   const score = baseScore > 0 ? baseScore * fitMult : baseScore;
@@ -1195,6 +1312,9 @@ export function evaluateScenario(
     lots: raw.lots, unitsPerLot: raw.unitsPerLot, adusPerLot: raw.adusPerLot,
     totalUnits, totalBuildSqft: Math.round(totalBuildSqft),
     feasibility, confidence, confidenceLabel,
+    confidenceDrivers: drivers,
+    priceSwing10: raw.exit === "sell" && fin.revenue > 0 ? Math.round(fin.revenue * 0.1 * (1 - fin.sellingCosts / fin.revenue)) : null,
+    sizeBinding,
     score: Math.round(score),
     fit,
     financials: fin,
@@ -1250,6 +1370,14 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
+/** Whether the lot's shape, the mains on it, or both hold the house below the code cap. */
+function siteBinding(site: SiteCapacity, codeCap: number): SizeBinding {
+  if (site.pipes === 0 || site.fitNoPipesSqft === null) return "shape";
+  const pipesCost = site.fitNoPipesSqft - site.fitSqft;
+  if (pipesCost < 150) return "shape";
+  return site.fitNoPipesSqft >= codeCap * 0.97 ? "pipes" : "shape_pipes";
+}
+
 // ─── Entry point ─────────────────────────────────────────────────────────────
 
 export function optimizeProperty(
@@ -1261,8 +1389,10 @@ export function optimizeProperty(
   /** Researched district record (see /api/research/zoning). Optional: without
    *  it the registry and generic assumptions are used, as before. */
   zoning?: ZoningRecord | null,
+  /** What the site plan fits on the real lot (see SiteCapacity). */
+  site?: SiteCapacity | null,
 ): OptimizerReport {
-  const env = computeEnvelope(property, zoning);
+  const env = computeEnvelope(property, zoning, site);
   const lotLimits = env.limitsFor(property.lotSizeSqft || 0);
   const raws = enumerateScenarios(property, env);
   const evaluated = raws
@@ -1278,10 +1408,9 @@ export function optimizeProperty(
   // in-character scenario overall. A scenario with no precedent within a mile
   // is never the headline, however much it earns on paper.
   const pencils = (s: ScenarioResult) => s.financials.profit > 0;
-  const best =
-    confident.find((s) => pencils(s) && s.fit.headlineEligible) ??
-    evaluated.find((s) => pencils(s) && s.fit.headlineEligible) ??
-    null;
+  // A low-confidence idea is never the headline: when nothing better
+  // pencils, the honest verdict is "pass", with the long shots listed below.
+  const best = confident.find((s) => pencils(s) && s.fit.headlineEligible) ?? null;
 
   // Be explicit about what the fit gate cost: the top out-of-character
   // scenario, when it beats the pick on paper.
@@ -1311,6 +1440,7 @@ export function optimizeProperty(
       verified: env.rule?.verified ?? (env.rule ? "secondary" : null),
       limits: lotLimits,
       maxBuildSqft: property.lotSizeSqft ? env.perLotBuildableCap(property.lotSizeSqft) : null,
+      site: env.site,
     },
     citations: env.citations,
   };

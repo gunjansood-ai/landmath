@@ -92,6 +92,61 @@ console.log("── Researched limits feed the size (Bellevue SR-3, 12,466 sqft,
   assert(!!fb && fb.totalBuildSqft === 6233, `no researched FAR → 0.5 assumption kept (got ${fb?.totalBuildSqft})`);
 }
 
+console.log("── Site capacity and confidence reasons (Bellevue SR-3, irregular lot with mains) ──");
+{
+  const p = makeProperty({ lotSizeSqft: 12466, listingPrice: 1900000, currentSqft: 2100 });
+  const rules = emptyRules();
+  rules.maxFAR = { value: 0.46, section: "LUC 20.20.010" };
+  rules.maxLotCoveragePct = { value: 35 };
+  rules.maxHeightFt = { value: 35 };
+  const record: ZoningRecord = {
+    key: "zoning|WA|BELLEVUE|SR3", state: "WA", city: "Bellevue", county: "King", zone: "SR-3",
+    rules, tier: "researched", confidence: 55, fieldsVerified: [], examples: [], conflicts: [],
+    corrections: [], sources: [], fetchedAt: new Date().toISOString(), origin: "research", schemaVersion: 1,
+  };
+  const sfr = (r: ReturnType<typeof optimizeProperty>) => r.all.find((s) => s.form === "sfr" && s.lots === 1 && s.exit === "sell")!;
+  const code = sfr(optimizeProperty(p, "premium", 300, financing, undefined, record));
+  const site = { fitSqft: 3531, fitNoPipesSqft: 3716, pipes: 3 };
+  const withSite = optimizeProperty(p, "premium", 300, financing, undefined, record, site);
+  const fitted = sfr(withSite);
+  assert(code.totalBuildSqft === 5734 && code.sizeBinding === "code", `without a site plan the code cap governs (${code.totalBuildSqft}, ${code.sizeBinding})`);
+  assert(fitted.totalBuildSqft === 3531, `with the site plan, the house is what fits: 3,531 sqft (got ${fitted.totalBuildSqft})`);
+  assert(fitted.sizeBinding === "shape_pipes", `binding limit is the shape and the mains (got ${fitted.sizeBinding})`);
+  assert(fitted.financials.profit < code.financials.profit, "a smaller house earns less");
+  assert(fitted.notes.some((n) => n.includes("what fits this lot") && n.includes("5,734") && n.includes("utility mains")), "note explains the fit against the code allowance");
+  assert(withSite.envelopeSummary.site?.fitSqft === 3531 && withSite.envelopeSummary.maxBuildSqft === 5734, "summary carries both the fit and the code cap");
+  assert(sfr(optimizeProperty(p, "premium", 300, financing, undefined, record, { fitSqft: 4000, fitNoPipesSqft: 5734, pipes: 2 })).sizeBinding === "pipes", "mains alone → 'pipes'");
+  assert(sfr(optimizeProperty(p, "premium", 300, financing, undefined, record, { fitSqft: 4000, fitNoPipesSqft: null, pipes: 0 })).sizeBinding === "shape", "no mains → 'shape'");
+  assert(sfr(optimizeProperty(p, "premium", 300, financing, undefined, record, { fitSqft: 9000, fitNoPipesSqft: null, pipes: 0 })).totalBuildSqft === 5734, "a roomy lot still stops at the code cap");
+  // A fit that relies on a daylight lower level: that area sells at a discount.
+  const withLower = sfr(optimizeProperty(p, "premium", 300, financing, undefined, record, { fitSqft: 5999, fitNoPipesSqft: 6100, pipes: 3, lowerSqft: 1486, label: "L-shaped, 2 levels plus a daylight lower level" }));
+  assert(withLower.totalBuildSqft === 5734 && withLower.sizeBinding === "code", `a generous fit stops at the code cap (${withLower.totalBuildSqft}, ${withLower.sizeBinding})`);
+  assert(withLower.financials.revenue < code.financials.revenue && withLower.financials.revenue > code.financials.revenue * 0.85, "same size, but the lower-level share sells for less");
+  assert(withLower.notes.some((n) => n.includes("daylight lower level") && n.includes("60%")), "note says how the lower level is priced");
+  assert(fitted.notes.every((n) => !n.includes("daylight lower level")), "no lower-level note when the fit has none");
+  // A pinned size may exceed the simple-plan fit (never the code), and costs confidence.
+  const pinned = sfr(optimizeProperty(p, "premium", 300, financing, { sfrBuildSqft: 5000 }, record, site));
+  assert(pinned.totalBuildSqft === 5000 && pinned.sizeBinding === "pinned" && pinned.confidence < fitted.confidence, `a pinned 5,000 sqft is honoured but costs confidence (${pinned.confidence} vs ${fitted.confidence})`);
+  assert(sfr(optimizeProperty(p, "premium", 300, financing, { sfrBuildSqft: 9000 }, record, site)).totalBuildSqft === 5734, "a pin never beats the code cap");
+  // Confidence: reasons are recorded, biggest first, and add up.
+  const d = fitted.confidenceDrivers;
+  assert(d.length >= 2 && d.every((x, i) => i === 0 || d[i - 1].points >= x.points), "reasons are listed biggest first");
+  assert(d.some((x) => x.kind === "site" && x.label.includes("utility mains")), "the mains are a named reason");
+  assert(80 - d.reduce((a, x) => a + x.points, 0) === fitted.confidence, `reasons add up to the score (${fitted.confidence})`);
+  assert(fitted.confidence < code.confidence, "mains on the lot lower confidence");
+  assert(fitted.priceSwing10 !== null && fitted.priceSwing10 > 0 && fitted.priceSwing10 < fitted.financials.revenue * 0.1, "10% price swing is reported, net of selling costs");
+  const split = withSite.all.find((s) => s.lots > 1 && s.form !== "flip");
+  assert(!split || split.confidenceDrivers.some((x) => x.label.includes("hasn't been tested against the lot's real shape")), "split-lot layouts are flagged as untested on this lot");
+  // ZIP-table pricing is named as the weakest input and costs the badge its "High".
+  const zipP = makeProperty({ lotSizeSqft: 12466, listingPrice: 1900000, currentSqft: 2100, neighborhood: undefined });
+  const zipBest = sfr(optimizeProperty(zipP, "premium", 300, financing, undefined, record));
+  const price = zipBest.confidenceDrivers.find((x) => x.kind === "price");
+  console.log(`  zip-priced SFR: confidence ${zipBest.confidence} ${zipBest.confidenceLabel}; weakest: ${zipBest.confidenceDrivers[0]?.label}`);
+  assert(!price || zipBest.confidenceDrivers[0].kind === "price" || zipBest.confidenceDrivers[0].points >= price.points, "price weakness is listed among the reasons when the price is a table value");
+  const pinnedPrice = sfr(optimizeProperty(zipP, "premium", 300, financing, { sellPricePerSqft: 950 }, record));
+  assert(!pinnedPrice.confidenceDrivers.some((x) => x.kind === "price"), "typing your own sale price removes the price penalty");
+}
+
 console.log("── Seattle NR3, 6,000 sqft lot ──");
 {
   // listingPrice 800k: at 950k NOTHING pencils under the draw-schedule carry
