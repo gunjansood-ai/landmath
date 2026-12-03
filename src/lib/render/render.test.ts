@@ -15,6 +15,8 @@ import { MemoryRenderStore, PostgresRenderStore } from "./store";
 import { streetFromAddress, type DesignPicks, type PlanSetbacks } from "./types";
 import { bbox, buildLotShape, coerceLotShape, edgeStreets, fitHouse, fitWing, frontChoices, insetShape, pipesOnLot, pointInPolygon, polygonArea, simplifyRing, stripHitsRect, type PipeLine, type Pt } from "./parcel";
 import { lotAxes } from "./terrain";
+import { massingSvg } from "./massing";
+import { designHash as sharedHash } from "./hash";
 import { classifyTerrain, fitGround, gridOffsets, normalizeStreet, readStreets, slopeAcrossLot, type Road } from "./terrain";
 
 let passed = 0;
@@ -419,6 +421,41 @@ async function main() {
       assert(small !== null && small.w * small.h <= 300.5 && small.w * small.h > 250, `wing is held to the area asked for (${small.w} × ${small.h})`);
       assert(fitWing([[0, 0], [50, 0], [50, 50], [0, 50]], { x: 0, y: 0, w: 50, h: 50 }, 2000) === null, "no room, no wing");
       assert(coercePicks({}).massing === "auto" && coercePicks({ massing: "bar" }).massing === "bar" && coercePicks({ massing: "zigzag" }).massing === "auto", "house shape defaults to best fit");
+    }
+
+
+    // ── Block model, bird's-eye view and design fingerprint ──
+    {
+      const open: PlanSetbacks = { ...sb, maxFAR: null };
+      const lp = coercePicks({ levels: 2, targetSqft: 60000, garageBays: 3, garageDoors: "front", frontSide: "S", frontBearing: choices[0].bearing, frontStreetName: "108th Ave NE", crossRiseFt: 8, depthRiseFt: -12, cornerLot: true, sideStreetOn: "left", lotShape: diagPiped, massing: "auto", basement: true });
+      const lplan = computeSitePlan(lp, open, { lotSqft: 12466 });
+      const vs = viewsFor(lp);
+      assert(vs.includes("birdseye") && vs.indexOf("birdseye") === 4 && vs[vs.length - 1] === "side_street", `views include the bird's-eye, numbered 5 (${vs.join(", ")})`);
+      assert(lplan.cameras.find((c) => c.viewId === "side_street")?.n === 6, "the side-street camera is numbered 6 to match its card");
+      const polys = (svg: string) => (svg.match(/<polygon/g) ?? []).length;
+      const models = vs.map((v) => massingSvg(v, lplan, lp));
+      assert(models.every((m) => m.startsWith("<svg") && !m.includes("NaN") && !m.includes("Infinity") && polys(m) >= 6), "every view gets a block model with no broken numbers");
+      assert(new Set(models).size === models.length, "each view's model is drawn from its own camera");
+      const barPlan = computeSitePlan({ ...lp, massing: "bar" }, open, { lotSqft: 12466 });
+      assert(polys(massingSvg("birdseye", lplan, lp)) > polys(massingSvg("birdseye", barPlan, { ...lp, massing: "bar" })), "the L-shaped model has the wing's extra faces");
+      assert(massingSvg("arrival", lplan, lp).includes("#9b5a2a") && (massingSvg("front", lplan, lp).match(/#8c8f94/g) ?? []).length === 3, "front door and three garage doors are marked on the model");
+      assert(massingSvg("front", lplan, { ...lp, roof: "gable" }) !== massingSvg("front", lplan, { ...lp, roof: "flat" }), "the roof form changes the model");
+      assert(massingSvg("arrival", lplan, lp) === massingSvg("arrival", lplan, lp), "same design, same model, every time");
+      // Everything that must be seen is inside the frame.
+      const inFrame = (svg: string) => {
+        // Walls and roofs carry these outline colours; ground and streets don't.
+        const nums = [...svg.matchAll(/points="([^"]+)" fill="[^"]+" stroke="#(?:4a4a48|3a3a38)"/g)].flatMap((m) => m[1].split(" ").map((p) => p.split(",").map(Number)));
+        return nums.length > 0 && nums.every(([x, y]) => x > -5 && x < 1541 && y > -5 && y < 1029);
+      };
+      console.log("    in frame:", (["front", "garden", "birdseye", "arrival", "aerial"] as const).map((v) => `${v}=${inFrame(massingSvg(v, lplan, lp))}`).join(" "));
+      assert(inFrame(massingSvg("front", lplan, lp)) && inFrame(massingSvg("garden", lplan, lp)) && inFrame(massingSvg("birdseye", lplan, lp)), "the whole building is in frame from the street, the garden and above");
+      const mb = buildBrief("birdseye", lp, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: true });
+      assert(mb.includes("block model") && mb.includes("L-SHAPED") && mb.includes("REFERENCE IMAGE 2 is an earlier photograph") && mb.includes("almost straight down"), "brief leads with the block model, names the L-shape and uses the earlier photo only for the look");
+      assert(!mb.includes("site plan (front street at the bottom"), "the flat plan is no longer the reference when a model is sent");
+      const planOnly = buildBrief("arrival", lp, lplan, { hasPlanImage: true, hasReferenceRender: false });
+      assert(planOnly.includes("to-scale site plan") && !planOnly.includes("block model"), "without a model the plan wording is kept");
+      assert(sharedHash(lp, open) === designHash(lp, open) && /^[0-9a-f]{12}$/.test(sharedHash(lp, open)), "one fingerprint function for page and server");
+      assert(sharedHash(lp, open) === sharedHash(JSON.parse(JSON.stringify(lp)), { ...open }) && sharedHash(lp, open) !== sharedHash({ ...lp, style: "craftsman" }, open), "same design → same fingerprint; a new style → a new one");
     }
 
     // Turned to face another way, it is the same lot.

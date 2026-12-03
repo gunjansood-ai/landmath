@@ -70,6 +70,9 @@ export async function POST(req: NextRequest) {
   if (body.planPng !== undefined && body.planPng !== null && !isPngDataUrl(body.planPng)) {
     return json({ error: "planPng must be a PNG data URL under 2 MB" }, 400);
   }
+  if (body.massingPng !== undefined && body.massingPng !== null && !isPngDataUrl(body.massingPng)) {
+    return json({ error: "massingPng must be a PNG data URL under 2 MB" }, 400);
+  }
   const lot = Number(body.lotSqft);
 
   const out = await createRender({
@@ -81,6 +84,7 @@ export async function POST(req: NextRequest) {
     city: short(body.city, 80),
     state: short(body.state, 2),
     planPng: (body.planPng as string | null | undefined) ?? null,
+    massingPng: (body.massingPng as string | null | undefined) ?? null,
     referenceId: short(body.referenceId, 64) ?? null,
   });
 

@@ -8,7 +8,8 @@
  * bounds spend across the whole app.
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { designHash } from "./hash";
 import { buildBrief, viewsFor } from "./brief";
 import { generateImage, RenderError, type FetchLike } from "./openai";
 import { computeSitePlan } from "./site-plan";
@@ -129,9 +130,7 @@ export function coerceSetbacks(raw: unknown): PlanSetbacks | null {
   };
 }
 
-export function designHash(picks: DesignPicks, sb: PlanSetbacks): string {
-  return createHash("sha256").update(JSON.stringify([picks, sb])).digest("hex").slice(0, 12);
-}
+export { designHash } from "./hash";
 
 export function isPropertyKey(v: unknown): v is string {
   return typeof v === "string" && /^[a-z0-9]{3,80}\|[a-z0-9]{0,40}$/.test(v);
@@ -147,6 +146,8 @@ export interface RenderRequest {
   state?: string;
   /** PNG data URL of the site plan, drawn in the browser from the same inputs. */
   planPng?: string | null;
+  /** PNG data URL of the 3D block model from this view's camera. Preferred over the plan. */
+  massingPng?: string | null;
   /** An earlier render of this design to keep the house consistent across views. */
   referenceId?: string | null;
 }
@@ -164,11 +165,12 @@ export function previewBrief(
   view: ViewId,
   picks: DesignPicks,
   setbacks: PlanSetbacks,
-  ctx: { lotSqft?: number | null; city?: string; state?: string; hasPlanImage?: boolean; hasReferenceRender?: boolean } = {},
+  ctx: { lotSqft?: number | null; city?: string; state?: string; hasPlanImage?: boolean; hasMassingImage?: boolean; hasReferenceRender?: boolean } = {},
 ): { plan: SitePlan; brief: string } {
   const plan = computeSitePlan(picks, setbacks, { lotSqft: ctx.lotSqft });
   const brief = buildBrief(view, picks, plan, {
     hasPlanImage: ctx.hasPlanImage ?? true,
+    hasMassingImage: ctx.hasMassingImage ?? false,
     hasReferenceRender: ctx.hasReferenceRender ?? false,
     city: ctx.city,
     state: ctx.state,
@@ -206,19 +208,22 @@ export async function createRender(
     const ref = await store.get(referenceId);
     if (ref && ref.propertyKey === req.propertyKey) referenceUrl = `data:${ref.mime};base64,${ref.imageB64}`;
   }
-  const planUrl = isPngDataUrl(req.planPng) ? req.planPng : null;
+  const massingUrl = isPngDataUrl(req.massingPng) ? req.massingPng : null;
+  // The block model carries the geometry; the flat plan is only a fallback.
+  const planUrl = !massingUrl && isPngDataUrl(req.planPng) ? req.planPng : null;
 
   const { plan, brief } = previewBrief(req.view, req.picks, req.setbacks, {
     lotSqft: req.lotSqft,
     city: req.city,
     state: req.state,
     hasPlanImage: Boolean(planUrl),
+    hasMassingImage: Boolean(massingUrl),
     hasReferenceRender: Boolean(referenceUrl),
   });
 
   try {
     const img = await generateImage(
-      { prompt: brief, references: [planUrl, referenceUrl].filter((u): u is string => Boolean(u)) },
+      { prompt: brief, references: [massingUrl ?? planUrl, referenceUrl].filter((u): u is string => Boolean(u)) },
       { fetchImpl: opts.fetchImpl, apiKey: opts.apiKey },
     );
     const meta: RenderMeta = {

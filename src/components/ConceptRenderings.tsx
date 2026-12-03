@@ -35,6 +35,7 @@ import {
   type ViewId,
 } from "@/lib/render/types";
 import { classifyTerrain, normalizeStreet, slopeAcrossLot, type SiteContext } from "@/lib/render/terrain";
+import { massingSvg } from "@/lib/render/massing";
 import { bbox, buildLotShape, edgeLengths, frontChoices, pipesCovered, type PipeLine } from "@/lib/render/parcel";
 import type { ZoningAnswer } from "@/lib/research/service";
 
@@ -620,11 +621,14 @@ export default function ConceptRenderings(props: Props) {
       setBusyView(view);
       setError(null);
       try {
-        const planPng = await svgToPngDataUrl(svg);
+        // The block model from this view's camera is the geometry the picture must follow.
+        const model = massingSvg(view, plan, picks);
+        const massingPng = model ? await svgToPngDataUrl(model) : null;
+        const planPng = massingPng ? null : await svgToPngDataUrl(svg);
         const res = await fetch("/api/render", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ propertyKey, view, picks, setbacks, lotSqft: lotSizeSqft || null, city, state, planPng }),
+          body: JSON.stringify({ propertyKey, view, picks, setbacks, lotSqft: lotSizeSqft || null, city, state, planPng, massingPng }),
         });
         const data = (await res.json()) as { status?: string; reason?: string; error?: string; render?: RenderMeta };
         if (data.status !== "ready" || !data.render) throw new Error(data.reason ?? data.error ?? `HTTP ${res.status}`);
@@ -640,7 +644,7 @@ export default function ConceptRenderings(props: Props) {
 
   const copyBrief = async (view: ViewId) => {
     if (!plan) return;
-    const brief = buildBrief(view, picks, plan, { hasPlanImage: true, hasReferenceRender: false, city, state });
+    const brief = buildBrief(view, picks, plan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: false, city, state });
     try {
       await navigator.clipboard.writeText(brief);
       setCopied(view);
@@ -663,6 +667,48 @@ export default function ConceptRenderings(props: Props) {
   };
 
   const latestFor = (view: ViewId) => renders.find((r) => r.view === view);
+
+  // Block models for every view: what each picture is told to follow, and a
+  // preview of the shape before any picture is made.
+  const models = useMemo(() => {
+    const out: Partial<Record<ViewId, string>> = {};
+    if (plan) for (const v of views) out[v] = massingSvg(v, plan, picks);
+    return out;
+    // `views` is derived from picks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan, picks]);
+
+  const downloadModel = async (view: ViewId) => {
+    const model = models[view];
+    if (!model) return;
+    try {
+      const a = document.createElement("a");
+      a.href = await svgToPngDataUrl(model);
+      a.download = `block-model-${view}-${propertyKey.split("|")[0]}.png`;
+      a.click();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  // Which saved pictures were made from the design now on screen.
+  const [currentHash, setCurrentHash] = useState<string | null>(null);
+  useEffect(() => {
+    if (!setbacks) return;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const res = await fetch("/api/render/hash", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ picks, setbacks }) });
+        const data = (await res.json()) as { hash?: string };
+        if (!cancelled && data.hash) setCurrentHash(data.hash);
+      } catch {}
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [picks, setbacks]);
+  const isStale = (r: RenderMeta) => currentHash !== null && Boolean(r.designHash) && r.designHash !== currentHash;
 
   return (
     <div className="space-y-5">
@@ -997,6 +1043,7 @@ export default function ConceptRenderings(props: Props) {
               {views.map((v, i) => {
                 const latest = latestFor(v);
                 const busy = busyView === v;
+                const stale = latest ? isStale(latest) : false;
                 return (
                   <div key={v} className="rounded-xl border border-gray-100 dark:border-slate-700 overflow-hidden">
                     <div className="aspect-[3/2] bg-gray-50 dark:bg-slate-900 flex items-center justify-center">
@@ -1017,14 +1064,32 @@ export default function ConceptRenderings(props: Props) {
                           <span className="absolute right-2 top-2 rounded-md bg-black/55 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
                             <Maximize2 size={13} />
                           </span>
+                          {stale && (
+                            <span className="absolute left-2 top-2 rounded-md bg-amber-500 px-2 py-1 text-[11px] font-semibold text-white shadow">
+                              From an earlier design
+                            </span>
+                          )}
                         </button>
+                      ) : models[v] ? (
+                        <div className="relative h-full w-full">
+                          <div
+                            className="h-full w-full [&>svg]:h-full [&>svg]:w-full"
+                            role="img"
+                            aria-label={`Block model of the house and lot for the ${VIEW_LABELS[v]} view`}
+                            // Built by massingSvg() from numbers only.
+                            dangerouslySetInnerHTML={{ __html: models[v]! }}
+                          />
+                          <span className="absolute left-2 top-2 rounded-md bg-white/90 px-2 py-1 text-[11px] font-medium text-gray-700 shadow-sm">
+                            Block model the picture will follow
+                          </span>
+                        </div>
                       ) : (
                         <ImageIcon size={22} className="text-gray-300 dark:text-slate-600" />
                       )}
                     </div>
                     <div className="flex items-center gap-2 px-3 py-2">
                       <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-orange-700 text-[10px] font-bold text-white">{i + 1}</span>
-                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-gray-800 dark:text-slate-100">{VIEW_LABELS[v]}</span>
+                      <span className="min-w-0 flex-1 text-xs font-medium leading-tight text-gray-800 dark:text-slate-100">{VIEW_LABELS[v]}</span>
                       <button
                         onClick={() => void copyBrief(v)}
                         title="Copy the brief for this view (to paste into ChatGPT with the plan)"
@@ -1033,11 +1098,18 @@ export default function ConceptRenderings(props: Props) {
                         <Copy size={11} /> {copied === v ? "Copied" : "Brief"}
                       </button>
                       <button
+                        onClick={() => void downloadModel(v)}
+                        title="Download the block model for this view (attach it with the brief in ChatGPT)"
+                        className="inline-flex items-center gap-1 rounded-md border border-gray-200 dark:border-slate-600 px-2 py-1 text-[11px] text-gray-600 dark:text-slate-300"
+                      >
+                        <Download size={11} /> Model
+                      </button>
+                      <button
                         onClick={() => void generate(v)}
                         disabled={busyView !== null || enabled !== true}
                         className="inline-flex items-center gap-1 rounded-md bg-gray-900 dark:bg-white px-2.5 py-1 text-[11px] font-semibold text-white dark:text-gray-900 disabled:opacity-40"
                       >
-                        <Camera size={11} /> {latest ? "Redo" : "Generate"}
+                        <Camera size={11} /> {latest ? (stale ? "Update" : "Redo") : "Generate"}
                       </button>
                     </div>
                   </div>
@@ -1045,8 +1117,9 @@ export default function ConceptRenderings(props: Props) {
               })}
             </div>
             <p className="mt-2 text-[11px] text-gray-400 leading-snug">
-              Start with view 1: later views are matched to it so they show the same house. Pictures are concept images for look and
-              feel only. The image model does not obey setbacks or square footage, so trust the plan for dimensions.
+              Every picture is made from the block model of this plan, seen from that view&apos;s camera, so the shape of the house and lot
+              stays the same from view to view. Start with view 1: later views copy its materials. Change the design and the old pictures
+              are marked so you can update them. These are concept images: trust the plan for dimensions.
             </p>
           </div>
         </>

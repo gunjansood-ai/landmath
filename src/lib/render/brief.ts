@@ -262,21 +262,26 @@ function cameraLine(view: ViewId, p: DesignPicks, plan: SitePlan): string {
   const side = p.sideStreetName || "the side street";
   switch (view) {
     case "arrival":
-      return `VIEW — ${VIEW_LABELS[view]} (camera 1 on the plan). Three-quarter view from ${front}, standing at the kerb at eye level (5.5 feet), about 40 feet from the house, 35mm lens. Shows the front elevation, the front door and the approach. Soft late-afternoon light, lights on inside.`;
+      return `VIEW — ${VIEW_LABELS[view]} (camera 1 on the plan). Three-quarter view from ${front} at eye level (5.5 feet), far enough back that the whole house is in frame, 35mm lens. Shows the front elevation, the front door and the approach. Soft late-afternoon light, lights on inside.`;
     case "front":
       return `VIEW — ${VIEW_LABELS[view]} (camera 2 on the plan). Straight-on from across ${front}, eye level, 50mm lens, verticals kept perfectly straight. The whole ${ft(plan.house.w)} width of the house fits in frame with lawn on both sides. Even daylight.`;
     case "garden":
-      return `VIEW — ${VIEW_LABELS[view]} (camera 3 on the plan). From the back of the rear garden looking at the rear elevation, eye level, 28mm lens. Large glazing opening onto a terrace at garden level. No streets, cars or garage doors are visible. Warm late-afternoon sun.`;
+      return `VIEW — ${VIEW_LABELS[view]} (camera 3 on the plan). From beyond the back of the rear garden looking at the whole rear elevation, eye level, 28mm lens. Large glazing opening onto a terrace at garden level. No streets, cars or garage doors are visible. Warm late-afternoon sun.`;
     case "aerial":
-      return `VIEW — ${VIEW_LABELS[view]} (camera 4 on the plan). Drone view from about 80 feet up, looking down at 45 degrees from over ${front}. Shows the whole lot: house, driveway, front lawn, rear garden and the neighbouring lot lines. Clear midday light.`;
+      return `VIEW — ${VIEW_LABELS[view]} (camera 4 on the plan). Drone photograph from about 85 feet up at a three-quarter angle, looking down at about 45 degrees from over ${front}. The whole lot is in frame: the house and its roof, driveway, front garden, rear garden and terrace, with the street in the foreground and neighbouring roofs and mature trees around the edges. Golden-hour light, long soft shadows, interior and garden lights just on.`;
+    case "birdseye":
+      return `VIEW — ${VIEW_LABELS[view]}. Drone photograph from high above, looking almost straight down, with ${front} along the bottom of the frame. The WHOLE lot is in frame with a margin of street and neighbouring gardens around it, so the exact shape of the land and the outline of the roof read clearly together. The lot's boundary is visible on the ground as low clipped hedges or a thin fence line following the property line exactly. Clear midday light with short shadows. No labels, lines or text drawn on the image.`;
     case "side_street":
-      return `VIEW — ${VIEW_LABELS[view]} (camera 5 on the plan). From ${side}, eye level, 35mm lens, looking at the short side of the house. From here the house is only ${ft(plan.house.h)} wide — narrow, not a long facade.`;
+      return `VIEW — ${VIEW_LABELS[view]} (camera 6 on the plan). From ${side}, eye level, 35mm lens, looking at the short side of the house. From here the house is only ${ft(plan.house.h)} wide — narrow, not a long facade.`;
   }
 }
 
 export interface BriefOptions {
   /** A site plan image is attached as the first reference image. */
   hasPlanImage: boolean;
+  /** A 3D block model of the house and lot from this view's camera is attached
+   *  as the first reference image (takes the place of the plan). */
+  hasMassingImage?: boolean;
   /** An earlier render of the same house is attached as the second reference image. */
   hasReferenceRender: boolean;
   city?: string;
@@ -295,14 +300,24 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
   const roofText = picks.roof && picks.roof !== "auto" ? ROOF_BRIEF[roof] : style.roof;
 
   const refs: string[] = [];
-  if (opts.hasPlanImage) {
+  const guide = Boolean(opts.hasMassingImage) || opts.hasPlanImage;
+  if (opts.hasMassingImage) {
+    refs.push(
+      "REFERENCE IMAGE 1 is a plain 3D block model of THIS house on THIS lot, seen from the exact camera position of the photograph you are making. It is the geometry, and it overrides any habit of drawing a typical house:",
+      `- Keep the building's outline exactly as the model shows it${plan.wing ? ": it is L-SHAPED, two blocks joined at a corner, NOT a single rectangle" : ""}. Same number of storeys, same roof form, same proportions, same position in the frame.`,
+      "- Keep the grey garage-door panels and the brown front-door panel where the model has them, and add no others.",
+      "- Keep the lot's outline (the darker green shape with a dark edge), the streets (grey bands) and the driveway (pale strip) where the model has them. The lot is the shape shown, not a rectangle, unless the model shows a rectangle.",
+      "- Keep the slope of the ground as the model shows it.",
+      "Then replace every flat model surface with the real thing described below: real cladding, windows on every floor, a real roof, paving, planting, neighbours, sky and light. Nothing in the result may look like a model, and no part of the model's flat colours, outlines or floor lines may remain.",
+    );
+  } else if (opts.hasPlanImage) {
     refs.push(
       "REFERENCE IMAGE 1 is a to-scale site plan (front street at the bottom, numbered red camera positions). Use it ONLY for layout: where the house, garage, driveway, front door and streets are, and where the camera stands. Do NOT reproduce the plan, its labels, its colours or its numbers in the output.",
     );
   }
   if (opts.hasReferenceRender) {
     refs.push(
-      `REFERENCE IMAGE ${opts.hasPlanImage ? 2 : 1} is an earlier photograph of this same house. Match its materials, colours, window style, roof and landscaping exactly — this must look like another photograph of the same building — but follow the camera position described below, not the one in that image.`,
+      `REFERENCE IMAGE ${guide ? 2 : 1} is an earlier photograph of this same house. Match its materials, colours, window style, roof finish and planting palette exactly — this must look like another photograph of the same building on the same day. Take ONLY the look from it: the building's shape and the camera position come from ${opts.hasMassingImage ? "reference image 1" : "the description below"}, not from that photograph.`,
     );
   }
 
@@ -351,6 +366,6 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
 
 /** Views offered for a design. */
 export function viewsFor(picks: DesignPicks): ViewId[] {
-  const base: ViewId[] = ["arrival", "front", "garden", "aerial"];
+  const base: ViewId[] = ["arrival", "front", "garden", "aerial", "birdseye"];
   return picks.cornerLot ? [...base, "side_street"] : base;
 }

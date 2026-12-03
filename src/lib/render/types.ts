@@ -167,14 +167,15 @@ export interface Camera {
   ty: number;
 }
 
-export const VIEW_IDS = ["arrival", "front", "garden", "aerial", "side_street"] as const;
+export const VIEW_IDS = ["arrival", "front", "garden", "aerial", "birdseye", "side_street"] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
 
 export const VIEW_LABELS: Record<ViewId, string> = {
   arrival: "Arrival from the street",
   front: "Front elevation",
   garden: "Rear garden",
-  aerial: "Aerial",
+  aerial: "Aerial from the street",
+  birdseye: "Bird's-eye of the whole lot",
   side_street: "From the side street",
 };
 

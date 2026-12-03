@@ -305,7 +305,7 @@ export function computeSitePlan(
       if (side) {
         const a = shape.pts[side.i], b = shape.pts[(side.i + 1) % shape.pts.length];
         const nx = (b[1] - a[1]) / side.len, ny = -(b[0] - a[0]) / side.len; // outward
-        cameras.push({ n: 5, viewId: "side_street", x: r1((a[0] + b[0]) / 2 + nx * 34), y: r1((a[1] + b[1]) / 2 + ny * 34), tx: r1(cx), ty: r1(cy) });
+        cameras.push({ n: 6, viewId: "side_street", x: r1((a[0] + b[0]) / 2 + nx * 34), y: r1((a[1] + b[1]) / 2 + ny * 34), tx: r1(cx), ty: r1(cy) });
       }
     }
   } else {
@@ -316,7 +316,7 @@ export function computeSitePlan(
       { n: 4, viewId: "aerial", x: r1(streetLeft ? W + 26 : -26), y: -40, tx: r1(cx), ty: r1(cy) },
     ];
     if (picks.cornerLot) {
-      cameras.push({ n: 5, viewId: "side_street", x: r1(streetLeft ? -42 : W + 42), y: r1(cy), tx: r1(streetLeft ? house.x : house.x + house.w), ty: r1(cy) });
+      cameras.push({ n: 6, viewId: "side_street", x: r1(streetLeft ? -42 : W + 42), y: r1(cy), tx: r1(streetLeft ? house.x : house.x + house.w), ty: r1(cy) });
     }
   }
 
