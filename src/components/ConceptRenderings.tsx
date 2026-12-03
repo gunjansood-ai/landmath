@@ -315,6 +315,9 @@ export default function ConceptRenderings(props: Props) {
   /** Index into `renders` of the picture shown full-screen, or null. */
   const [zoom, setZoom] = useState<number | null>(null);
   const hydrated = useRef(false);
+  /** Flips once the saved design has been read, so the page is told about it
+   *  even when nothing else changes afterwards (a repeat visit). */
+  const [loaded, setLoaded] = useState(false);
 
   /**
    * Measure the ground and find the street side. `first` = nothing saved for
@@ -459,6 +462,7 @@ export default function ConceptRenderings(props: Props) {
         if (!cancelled) setEnabled(false);
       }
       hydrated.current = true;
+      if (!cancelled) setLoaded(true);
     })();
     return () => {
       cancelled = true;
@@ -563,8 +567,8 @@ export default function ConceptRenderings(props: Props) {
     [siteBusy, researching, hasPosition, site, siteNote, plan, svg, picks, fit, city, state, clearFt],
   );
   useEffect(() => {
-    if (hydrated.current) onDesign?.(summary);
-  }, [summary, onDesign]);
+    if (loaded) onDesign?.(summary);
+  }, [summary, onDesign, loaded]);
 
   // Turning the lot or resizing it changes what "left to right" means, so the
   // measured slope is re-expressed (unless the user typed their own).
