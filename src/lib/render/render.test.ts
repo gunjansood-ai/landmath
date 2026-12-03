@@ -438,7 +438,7 @@ async function main() {
       assert(new Set(models).size === models.length, "each view's model is drawn from its own camera");
       const barPlan = computeSitePlan({ ...lp, massing: "bar" }, open, { lotSqft: 12466 });
       assert(polys(massingSvg("birdseye", lplan, lp)) > polys(massingSvg("birdseye", barPlan, { ...lp, massing: "bar" })), "the L-shaped model has the wing's extra faces");
-      assert(massingSvg("arrival", lplan, lp).includes("#9b5a2a") && (massingSvg("front", lplan, lp).match(/#8c8f94/g) ?? []).length === 3, "front door and three garage doors are marked on the model");
+      assert(massingSvg("arrival", lplan, lp).includes("#9b5a2a") && (massingSvg("front", lplan, lp).match(/fill="#1f6fa8"/g) ?? []).length === 3, "front door and three garage doors are marked on the model");
       assert(massingSvg("front", lplan, { ...lp, roof: "gable" }) !== massingSvg("front", lplan, { ...lp, roof: "flat" }), "the roof form changes the model");
       assert(massingSvg("arrival", lplan, lp) === massingSvg("arrival", lplan, lp), "same design, same model, every time");
       // Everything that must be seen is inside the frame.
@@ -451,6 +451,12 @@ async function main() {
       assert(inFrame(massingSvg("front", lplan, lp)) && inFrame(massingSvg("garden", lplan, lp)) && inFrame(massingSvg("birdseye", lplan, lp)), "the whole building is in frame from the street, the garden and above");
       const mb = buildBrief("birdseye", lp, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: true });
       assert(mb.includes("block model") && mb.includes("L-SHAPED") && mb.includes("REFERENCE IMAGE 2 is an earlier photograph") && mb.includes("almost straight down"), "brief leads with the block model, names the L-shape and uses the earlier photo only for the look");
+      const fb = buildBrief("front", { ...lp, style: "contemporary" }, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: false });
+      assert(fb.includes("BLUE panelled rectangles on the model are GARAGE DOORS: there are exactly 3") && fb.includes("Exactly 3 garage doors, side by side") && fb.includes("whatever the style"), "the brief names the garage doors on the model, their count, and that every style keeps them");
+      assert(fb.includes("CHECK BEFORE FINISHING") && fb.includes("3 garage doors are clearly visible") && fb.includes("reads as an L"), "a closing checklist repeats garage doors and the L-shape");
+      const gb = buildBrief("garden", lp, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: false });
+      assert(gb.includes("No garage doors are visible from the garden") && !gb.includes("BLUE panelled"), "the garden view is told there are none to show");
+      assert(buildBrief("front", { ...lp, garageBays: 0 }, computeSitePlan({ ...lp, garageBays: 0 }, open, { lotSqft: 12466 }), { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: false }).includes("There is no garage"), "no garage picked → none asked for");
       assert(!mb.includes("site plan (front street at the bottom"), "the flat plan is no longer the reference when a model is sent");
       const planOnly = buildBrief("arrival", lp, lplan, { hasPlanImage: true, hasReferenceRender: false });
       assert(planOnly.includes("to-scale site plan") && !planOnly.includes("block model"), "without a model the plan wording is kept");

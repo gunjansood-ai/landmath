@@ -185,7 +185,10 @@ function garageLines(p: DesignPicks, plan: SitePlan): string[] {
     `An ATTACHED ${p.garageBays}-car garage, built into the main house under the same roof — it is part of the house, never a separate or detached building.`,
   ];
   if (p.garageDoors === "front") {
-    lines.push(`The garage doors face ${p.frontStreetName || "the front street"}, at the ${plan.garage.x < plan.house.x + plan.house.w / 2 ? "left" : "right"} end of the front elevation. One driveway runs straight from that street to the doors.`);
+    lines.push(
+      `Exactly ${p.garageBays} garage doors, side by side, face ${p.frontStreetName || "the front street"} at the ${plan.garage.x < plan.house.x + plan.house.w / 2 ? "left" : "right"} end of the front elevation. Each is a solid sectional overhead door about 9 feet wide and 8 feet tall, in a finish that suits the house (flush timber or matte panel). One driveway runs straight from that street to the doors.`,
+      "The garage doors are a required part of the front elevation whatever the style. Do not replace them with windows, a glazed wall or a blank wall, and do not move them to another face.",
+    );
   } else if (p.garageDoors === "side_street" && p.cornerLot) {
     lines.push(`The garage doors face ${p.sideStreetName || "the side street"} only. The driveway comes off ${p.sideStreetName || "the side street"}. There are NO garage doors and NO driveway on ${p.frontStreetName || "the front street"}.`);
   } else {
@@ -209,6 +212,20 @@ function wingLine(plan: SitePlan): string {
   const where = w.y >= h.y + h.h - 0.5 ? "projects from the back of the main block toward the rear garden" : w.x >= h.x + h.w - 0.5 ? "extends from the right-hand end of the main block" : "extends from the left-hand end of the main block";
   const setBack = w.y > h.y + 4 && w.y < h.y + h.h - 0.5 ? `, set back ${ft(w.y - h.y)} from the front wall` : "";
   return `The house is L-shaped in plan: a wing ${ft(w.w)} wide and ${ft(w.h)} deep ${where}${setBack}, the same height and materials as the main block, under a roof that joins it.`;
+}
+
+/** The few things each picture is most often wrong about, as a closing checklist. */
+function mustShow(view: ViewId, p: DesignPicks, plan: SitePlan): string[] {
+  const items: string[] = [];
+  const seesFront = view === "arrival" || view === "front" || view === "aerial" || view === "birdseye";
+  if (p.garageBays > 0 && plan.garage) {
+    if (p.garageDoors === "front" && seesFront) items.push(`${p.garageBays} garage doors are clearly visible on the street face, with the driveway leading to them.`);
+    if (view === "garden") items.push("No garage doors are visible from the garden.");
+  }
+  if (seesFront && view !== "birdseye") items.push("Exactly one front door is visible.");
+  if (plan.wing) items.push("The house reads as an L: a main block with a smaller wing joined to it, not one long rectangle.");
+  items.push(`The house has ${p.levels === 1 ? "one storey" : p.levels === 2 ? "two storeys" : "three storeys"} above ground${p.basement ? " plus the lower level where the ground falls away" : ""}.`);
+  return ["CHECK BEFORE FINISHING — the photograph is wrong unless every one of these is true", ...items.map((t) => `- ${t}`), ""];
 }
 
 /** The lot in words: a plain rectangle, or the real outline edge by edge. */
@@ -305,7 +322,9 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     refs.push(
       "REFERENCE IMAGE 1 is a plain 3D block model of THIS house on THIS lot, seen from the exact camera position of the photograph you are making. It is the geometry, and it overrides any habit of drawing a typical house:",
       `- Keep the building's outline exactly as the model shows it${plan.wing ? ": it is L-SHAPED, two blocks joined at a corner, NOT a single rectangle" : ""}. Same number of storeys, same roof form, same proportions, same position in the frame.`,
-      "- Keep the grey garage-door panels and the brown front-door panel where the model has them, and add no others.",
+      picks.garageBays > 0 && picks.garageDoors === "front" && view !== "garden"
+        ? `- The BLUE panelled rectangles on the model are GARAGE DOORS: there are exactly ${picks.garageBays} of them. Each must appear in the photograph as a real sectional garage door in that same place, with the driveway running up to it. They are not windows, not glazing and not blank wall. The brown rectangle is the one front door.`
+        : "- The brown rectangle on the model is the one front door. Keep it where the model has it and add no others.",
       "- Keep the lot's outline (the darker green shape with a dark edge), the streets (grey bands) and the driveway (pale strip) where the model has them. The lot is the shape shown, not a rectangle, unless the model shows a rectangle.",
       "- Keep the slope of the ground as the model shows it.",
       "Then replace every flat model surface with the real thing described below: real cladding, windows on every floor, a real roof, paving, planting, neighbours, sky and light. Nothing in the result may look like a model, and no part of the model's flat colours, outlines or floor lines may remain.",
@@ -341,6 +360,9 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     "",
     "STYLE AND MATERIALS",
     `${STYLE_LABELS[picks.style]}. ${style.look}`,
+    ...(picks.garageBays > 0 && plan.garage && picks.garageDoors === "front"
+      ? ["On the street face, the glass, timber and masonry described above belong to the living part of the house. The garage end of that face is taken up by the garage doors."]
+      : []),
     `Roof: ${roofText}.${roof === "gable" || roof === "hip" ? " Keep the pitch moderate so the whole house stays within the height above." : ""}`,
     ...(picks.frontCharacter && picks.frontCharacter !== "auto" ? [FRONT_BRIEF[picks.frontCharacter]] : []),
     `Upper-level windows are LARGE — generous, well-proportioned openings, not small punched windows.`,
@@ -358,6 +380,7 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     "",
     cameraLine(view, picks, plan),
     "",
+    ...mustShow(view, picks, plan),
     "OUTPUT",
     "High-end architectural photography: sharp, realistic, natural colour, no lens distortion. No text, captions, watermarks, dimensions, arrows or plan drawings anywhere in the image.",
   );

@@ -30,6 +30,9 @@ interface Face {
   n?: V3;
 }
 
+/** Colour of the garage doors on the model (named in the brief). */
+export const GARAGE_DOOR = "#1f6fa8";
+
 const OUT_W = 1536;
 const OUT_H = 1024;
 const STOREY = 10;
@@ -209,7 +212,9 @@ function buildScene(plan: SitePlan, picks: DesignPicks): { faces: Face[]; ground
         const dw = (gar.w - gap * (bays + 1)) / bays;
         for (let i = 0; i < bays; i++) {
           const x0 = gar.x + gap + i * (dw + gap);
-          front.decals!.push({ pts: [[x0, off, floorZ], [x0 + dw, off, floorZ], [x0 + dw, off, floorZ + 8], [x0, off, floorZ + 8]], fill: "#8c8f94", stroke: "#4a4a48", strokeW: 1.4, closed: true });
+          // Bright blue with panel joints, so they can't be read as wall or window.
+          front.decals!.push({ pts: [[x0, off, floorZ], [x0 + dw, off, floorZ], [x0 + dw, off, floorZ + 8], [x0, off, floorZ + 8]], fill: GARAGE_DOOR, stroke: "#0f3a57", strokeW: 2.2, closed: true });
+          for (const z of [2, 4, 6]) front.decals!.push({ pts: [[x0, off - 0.02, floorZ + z], [x0 + dw, off - 0.02, floorZ + z]], stroke: "#0f3a57", strokeW: 1.4 });
         }
       }
       const ex = plan.entry.x;
