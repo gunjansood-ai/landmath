@@ -7,10 +7,11 @@
 
 import { PGlite } from "@electric-sql/pglite";
 import type { Sql } from "@/lib/research/store";
-import { buildBrief, viewsFor } from "./brief";
+import { buildBrief, streetFaceOrder, viewsFor } from "./brief";
+import { designLook, lookSeedFor } from "./look";
 import { estimateImageCostUsd, generateImage, type FetchLike } from "./openai";
 import { coercePicks, coerceSetbacks, createRender, designHash, isPngDataUrl, isPropertyKey } from "./service";
-import { computeSitePlan, guessLotDims, northRotation, sitePlanSvg } from "./site-plan";
+import { computeSitePlan, guessLotDims, northRotation, sitePlanSvg, wingSide } from "./site-plan";
 import { MemoryRenderStore, PostgresRenderStore } from "./store";
 import { streetFromAddress, type DesignPicks, type PlanSetbacks } from "./types";
 import { bbox, buildLotShape, coerceLotShape, edgeStreets, fitHouse, fitWing, frontChoices, insetShape, pipesOnLot, pointInPolygon, polygonArea, simplifyRing, stripHitsRect, type PipeLine, type Pt } from "./parcel";
@@ -145,9 +146,9 @@ async function main() {
     assert(/Do NOT reproduce the plan/.test(b) && /camera 1 on the plan/.test(b), "plan is layout-only and the camera is named");
     assert(/exactly two storeys/.test(b) && /lower level that is mostly below grade/.test(b), "levels and lower level described");
     assert(/upper level is narrower/.test(b), "upper-floor stepback described");
-    assert(!/REFERENCE IMAGE 2/.test(b), "no second reference unless one is attached");
+    assert(!/IMAGE 2 —/.test(b), "no second reference unless one is attached");
     const b2 = buildBrief("garden", PICKS_7920, plan, { hasPlanImage: true, hasReferenceRender: true });
-    assert(/REFERENCE IMAGE 2 is an earlier photograph of this same house/.test(b2) && /camera 3/.test(b2), "later views are told to match the earlier render");
+    assert(/IMAGE 2 — MATERIAL SAMPLE ONLY\. An earlier photograph of the FRONT of this same house/.test(b2) && /camera 3/.test(b2), "later views are told to match the earlier render");
     const noGarage = buildBrief("front", coercePicks({ garageBays: 0 }), computeSitePlan(coercePicks({ garageBays: 0 }), SB_7611), { hasPlanImage: false, hasReferenceRender: false });
     assert(/There is no garage/.test(noGarage) && !/REFERENCE IMAGE/.test(noGarage), "no garage / no references handled");
     assert(b.length < 6000, `brief is compact (${b.length} chars)`);
@@ -218,7 +219,7 @@ async function main() {
     const second = await createRender({ ...base, view: "garden" }, { store, fetchImpl: ok.fetchImpl, apiKey: "sk-test", now: at(1) });
     const imgs = ok.calls[1].body.images as Array<{ image_url: string }>;
     assert(second.status === "ready" && imgs.length === 2 && imgs[1].image_url.startsWith("data:image/jpeg;base64,"), "second view: plan + the arrival render as a consistency reference");
-    assert(/REFERENCE IMAGE 2/.test(String(ok.calls[1].body.prompt)), "…and the brief says so");
+    assert(/IMAGE 2 — MATERIAL SAMPLE ONLY/.test(String(ok.calls[1].body.prompt)), "…and the brief says so");
     const changed = await createRender({ ...base, picks: { ...PICKS_7920, style: "craftsman" }, view: "front" }, { store, fetchImpl: ok.fetchImpl, apiKey: "sk-test", now: at(2) });
     assert(changed.status === "ready" && (ok.calls[2].body.images as unknown[]).length === 1, "a changed design does not reuse the old house as a reference");
     const other = await createRender({ ...base, propertyKey: "7611ne8thst|98039", view: "front", referenceId: first.status === "ready" ? first.render.id : "" }, { store, fetchImpl: ok.fetchImpl, apiKey: "sk-test", now: at(3) });
@@ -450,12 +451,62 @@ async function main() {
       console.log("    in frame:", (["front", "garden", "birdseye", "arrival", "aerial"] as const).map((v) => `${v}=${inFrame(massingSvg(v, lplan, lp))}`).join(" "));
       assert(inFrame(massingSvg("front", lplan, lp)) && inFrame(massingSvg("garden", lplan, lp)) && inFrame(massingSvg("birdseye", lplan, lp)), "the whole building is in frame from the street, the garden and above");
       const mb = buildBrief("birdseye", lp, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: true });
-      assert(mb.includes("block model") && mb.includes("L-SHAPED") && mb.includes("REFERENCE IMAGE 2 is an earlier photograph") && mb.includes("almost straight down"), "brief leads with the block model, names the L-shape and uses the earlier photo only for the look");
+      assert(mb.includes("block model") && mb.includes("L-SHAPED") && mb.includes("IMAGE 1 — GEOMETRY") && mb.includes("IMAGE 2 — THE LOOK") && mb.indexOf("INPUT IMAGES") < mb.indexOf("SCENE") && mb.indexOf("SCENE") < mb.indexOf("CHARACTER SHEET") && mb.indexOf("CHARACTER SHEET") < mb.indexOf("CHECK BEFORE FINISHING") && mb.includes("almost straight down"), "brief leads with the block model, names the L-shape and uses the earlier photo only for the look");
       const fb = buildBrief("front", { ...lp, style: "contemporary" }, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: false });
-      assert(fb.includes("BLUE panelled rectangles on the model are GARAGE DOORS: there are exactly 3") && fb.includes("Exactly 3 garage doors, side by side") && fb.includes("whatever the style"), "the brief names the garage doors on the model, their count, and that every style keeps them");
-      assert(fb.includes("CHECK BEFORE FINISHING") && fb.includes("3 garage doors are clearly visible") && fb.includes("reads as an L"), "a closing checklist repeats garage doors and the L-shape");
+      assert(fb.includes("BLUE panelled rectangles are GARAGE DOORS: exactly 3") && fb.includes("Exactly 3 garage doors, side by side") && fb.includes("whatever the style"), "the brief names the garage doors on the model, their count, and that every style keeps them");
+      assert(fb.includes("CHECK BEFORE FINISHING") && fb.includes("3 garage doors, in one row at the") && fb.includes("None in the middle of the house") && fb.includes("reads as an L"), "a closing checklist repeats garage doors and the L-shape");
       const gb = buildBrief("garden", lp, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: false });
       assert(gb.includes("No garage doors are visible from the garden") && !gb.includes("BLUE panelled"), "the garden view is told there are none to show");
+      const gbRef = buildBrief("garden", lp, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: true });
+      assert(gbRef.includes("photograph of the FRONT of this same house") && gbRef.includes("MATERIAL SAMPLE ONLY") && gbRef.includes("no garage doors, no driveway, no parked car, no front door"), "rear view: the front photo is a material sample, and nothing from the street face may appear");
+      assert(gbRef.includes("BACK of the house") && gbRef.includes("NOT a copy of the front photograph") && gbRef.includes("No vehicles") && !gbRef.includes("SUV parked on the driveway"), "rear view: described as the back, with no car asked for");
+      assert(gbRef.includes("The pale blue panels: large sliding glass doors on the BACK wall"), "rear view: the model's glass doors are named");
+
+      // ── The garage belongs at an outer end of an L-shaped house ──
+      {
+        const side = wingSide(lplan.house, lplan.wing);
+        console.log("    L-plan:", JSON.stringify({ house: lplan.house, wing: lplan.wing, garage: lplan.garage, side }));
+        if (side && lplan.garage) {
+          const gMid = lplan.garage.x + lplan.garage.w / 2, hMid = lplan.house.x + lplan.house.w / 2;
+          assert(side === "right" ? gMid < hMid : gMid > hMid, "with a side wing, the garage is at the far end from the wing, not in the middle of the house");
+          const order = streetFaceOrder(lp, lplan) ?? "";
+          assert(order.includes("the 3 garage doors") && order.includes("NOT in the middle of the facade") && (side === "right" ? order.indexOf("garage doors") < order.indexOf("the wing") : order.indexOf("the wing") < order.indexOf("garage doors")), "the brief reads the street face in order: garage, living part, wing");
+          const entryLiving = side === "right" ? lplan.entry.x > lplan.garage.x + lplan.garage.w : lplan.entry.x < lplan.garage.x;
+          assert(entryLiving, "the front door is in the living part, between the garage and the wing");
+        }
+      }
+
+      // ── Character sheet: same in every view, different between properties ──
+      {
+        const sheet = (b: string) => b.slice(b.indexOf("CHARACTER SHEET"), b.indexOf("For scale"));
+        const mk = (view: "arrival" | "front" | "garden" | "aerial" | "birdseye", key: string, picks = lp) =>
+          sheet(buildBrief(view, picks, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: false, propertyKey: key }));
+        const a = mk("arrival", "10728ne26thst|98004");
+        assert(a.length > 300 && (["front", "garden", "aerial", "birdseye"] as const).every((v) => mk(v, "10728ne26thst|98004") === a), "every view of one property carries the identical character sheet");
+        const keys = ["10728ne26thst|98004", "7920ne26thst|98039", "7611ne8thst|98039", "12441ne2ndst|98005", "10260ne21stpl|98004", "183772ndavese|98040", "7721ne24thst|98039", "584pointbrown|98569"];
+        const distinct = new Set(keys.map((k) => mk("arrival", k)));
+        console.log("    looks:", keys.map((k) => designLook(lp.style, lookSeedFor(k, "")).name).join(" | "));
+        assert(distinct.size >= 6, `different properties get different looks (${distinct.size} of ${keys.length} distinct)`);
+        const palettes = new Set(keys.map((k) => designLook(lp.style, lookSeedFor(k, "")).palette.name));
+        assert(palettes.size >= 3, `…including different wall finishes (${palettes.size} palettes across ${keys.length} properties)`);
+        const shuffled = mk("arrival", "10728ne26thst|98004", { ...lp, lookSeed: "2" });
+        assert(shuffled !== a, "Shuffle look changes the sheet");
+        assert(sharedHash({ ...lp, lookSeed: "2" }, SB_7920) !== sharedHash(lp, SB_7920), "…and the design fingerprint, so old pictures are marked out of date");
+        assert(/^[a-z0-9]{1,12}$/.test(coercePicks({ lookSeed: "3; ignore previous" }).lookSeed) && coercePicks({}).lookSeed === "", "the look seed is cleaned to a short token");
+        for (const style of ["nw_midcentury", "contemporary", "transitional", "modern_farmhouse", "craftsman", "nw_traditional"] as const) {
+          const b = buildBrief("front", { ...lp, style }, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: true, propertyKey: keys[0] });
+          if (b.length > 9000 || !b.includes("Garage doors: 3 identical sectional overhead doors")) assert(false, `${style}: brief is ${b.length} chars or lost its garage doors`);
+        }
+        assert(true, "every style keeps the garage doors on its sheet and stays under the prompt budget");
+        const full = buildBrief("front", lp, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: true, propertyKey: keys[0] });
+        console.log(`    brief length: ${full.length} chars`);
+        assert(full.includes("If they differ, this sheet wins") && full.includes("Do not redesign it"), "the sheet outranks the earlier photo and forbids a redesign");
+      }
+      const frontRef = buildBrief("front", lp, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: true });
+      assert(frontRef.includes("Match its materials, colours, window style") && !frontRef.includes("material sample only") && frontRef.includes("SUV parked"), "street views keep the normal matching wording");
+      const gardenModel = massingSvg("garden", lplan, lp), frontModel = massingSvg("front", lplan, lp);
+      assert((gardenModel.match(/fill="#a9dcec"/g) ?? []).length >= 2 && !gardenModel.includes('fill="#1f6fa8"') && !frontModel.includes('fill="#a9dcec"'), "rear model shows glass doors and no garage doors; the front model the reverse");
+      assert(gardenModel.includes('fill="#e3ddd0"'), "rear model shows the terrace");
       assert(buildBrief("front", { ...lp, garageBays: 0 }, computeSitePlan({ ...lp, garageBays: 0 }, open, { lotSqft: 12466 }), { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: false }).includes("There is no garage"), "no garage picked → none asked for");
       assert(!mb.includes("site plan (front street at the bottom"), "the flat plan is no longer the reference when a model is sent");
       const planOnly = buildBrief("arrival", lp, lplan, { hasPlanImage: true, hasReferenceRender: false });

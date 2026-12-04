@@ -36,6 +36,7 @@ import {
 } from "@/lib/render/types";
 import { classifyTerrain, normalizeStreet, slopeAcrossLot, type SiteContext } from "@/lib/render/terrain";
 import { massingSvg } from "@/lib/render/massing";
+import { designLook, lookSeedFor, nextLookSeed } from "@/lib/render/look";
 import { bbox, buildLotShape, edgeLengths, frontChoices, pipesCovered, type PipeLine } from "@/lib/render/parcel";
 import type { ZoningAnswer } from "@/lib/research/service";
 
@@ -114,6 +115,7 @@ function defaultPicks(p: Props): DesignPicks {
     streetSetting: "midblock",
     facingStreetName: "",
     notes: "",
+    lookSeed: "",
   };
 }
 
@@ -573,6 +575,7 @@ export default function ConceptRenderings(props: Props) {
   // Turning the lot or resizing it changes what "left to right" means, so the
   // measured slope is re-expressed (unless the user typed their own).
   const LOT_KEYS: (keyof DesignPicks)[] = ["frontSide", "frontageFt", "depthFt", "frontStreetName"];
+  const look = useMemo(() => designLook(picks.style, lookSeedFor(propertyKey, picks.lookSeed)), [picks.style, picks.lookSeed, propertyKey]);
   const set = <K extends keyof DesignPicks>(k: K, v: DesignPicks[K]) =>
     setPicks((p) => {
       const next = { ...p, [k]: v };
@@ -763,6 +766,20 @@ export default function ConceptRenderings(props: Props) {
       <div>
         <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-2">Style</p>
         <StylePicker value={picks.style} onChange={(style) => set("style", style)} />
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 dark:border-slate-700 px-3 py-2">
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-gray-500 dark:text-slate-400">Finishes for this property</p>
+            <p className="text-sm text-gray-900 dark:text-white truncate">{look.name}</p>
+            <p className="text-[11px] text-gray-500 dark:text-slate-400">Every view of this design uses the same finishes. Other properties get their own.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => set("lookSeed", nextLookSeed(picks.style, propertyKey, picks.lookSeed))}
+            className="shrink-0 rounded-lg border border-gray-300 dark:border-slate-600 px-3 py-2 text-sm font-medium text-gray-700 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-800"
+          >
+            Shuffle look
+          </button>
+        </div>
         <div className="mt-2 grid grid-cols-2 gap-2">
           <label>
             <span className={labelCls}>Roofline</span>

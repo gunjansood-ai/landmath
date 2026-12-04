@@ -133,6 +133,9 @@ export interface DesignPicks {
   lotShape: LotShape | null;
   /** Free-text extras ("reflecting pool in the entry court"). */
   notes: string;
+  /** Changes the finishes picked for this property ("Shuffle look"); "" = the
+   *  property's own default look. See look.ts. */
+  lookSeed: string;
 }
 
 /** Setbacks the plan is drawn with — researched, or typed in by the user. */

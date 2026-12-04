@@ -100,6 +100,7 @@ export function coercePicks(raw: unknown): DesignPicks {
     massing: oneOf(o.massing, ["auto", "bar"] as const, "auto"),
     frontBearing: lotShape && Number.isFinite(Number(o.frontBearing)) && o.frontBearing !== null ? ((Number(o.frontBearing) % 360) + 360) % 360 : null,
     notes: text(o.notes, 300),
+    lookSeed: text(o.lookSeed, 12).replace(/[^a-z0-9]/gi, ""),
   };
 }
 
@@ -165,13 +166,14 @@ export function previewBrief(
   view: ViewId,
   picks: DesignPicks,
   setbacks: PlanSetbacks,
-  ctx: { lotSqft?: number | null; city?: string; state?: string; hasPlanImage?: boolean; hasMassingImage?: boolean; hasReferenceRender?: boolean } = {},
+  ctx: { lotSqft?: number | null; city?: string; state?: string; hasPlanImage?: boolean; hasMassingImage?: boolean; hasReferenceRender?: boolean; propertyKey?: string } = {},
 ): { plan: SitePlan; brief: string } {
   const plan = computeSitePlan(picks, setbacks, { lotSqft: ctx.lotSqft });
   const brief = buildBrief(view, picks, plan, {
     hasPlanImage: ctx.hasPlanImage ?? true,
     hasMassingImage: ctx.hasMassingImage ?? false,
     hasReferenceRender: ctx.hasReferenceRender ?? false,
+    propertyKey: ctx.propertyKey,
     city: ctx.city,
     state: ctx.state,
   });
@@ -219,6 +221,7 @@ export async function createRender(
     hasPlanImage: Boolean(planUrl),
     hasMassingImage: Boolean(massingUrl),
     hasReferenceRender: Boolean(referenceUrl),
+    propertyKey: req.propertyKey,
   });
 
   try {

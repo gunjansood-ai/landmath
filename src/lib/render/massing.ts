@@ -32,6 +32,8 @@ interface Face {
 
 /** Colour of the garage doors on the model (named in the brief). */
 export const GARAGE_DOOR = "#1f6fa8";
+/** Colour of the sliding glass doors on the model's garden face. */
+export const GARDEN_GLASS = "#a9dcec";
 
 const OUT_W = 1536;
 const OUT_H = 1024;
@@ -183,6 +185,16 @@ function buildScene(plan: SitePlan, picks: DesignPicks): { faces: Face[]; ground
     faces.push({ pts: [g(d.x, y0, 0.15), g(d.x + d.w, y0, 0.15), g(d.x + d.w, d.y + d.h, 0.15), g(d.x, d.y + d.h, 0.15)], fill: "#dcd9d1", stroke: "#a9a69e", strokeW: 1, ground: 3 });
   }
 
+  // A terrace along the back of the main block.
+  {
+    const h = plan.house;
+    const depth = Math.min(14, Math.max(0, (shape ? D : D) - (h.y + h.h) - 4));
+    if (h.w > 2 && depth >= 6) {
+      const x0 = h.x + h.w * 0.12, x1 = h.x + h.w * 0.88, y0 = h.y + h.h, y1 = y0 + depth;
+      faces.push({ pts: [g(x0, y0, 0.2), g(x1, y0, 0.2), g(x1, y1, 0.2), g(x0, y1, 0.2)], fill: "#e3ddd0", stroke: "#a9a69e", strokeW: 1, ground: 3 });
+    }
+  }
+
   // The house. One floor level for every block; on a slope the low side
   // shows more wall, and a lower level opens there.
   const blocks: Rect[] = [plan.house, ...(plan.wing ? [plan.wing] : [])].filter((r) => r.w > 1 && r.h > 1);
@@ -219,6 +231,19 @@ function buildScene(plan: SitePlan, picks: DesignPicks): { faces: Face[]; ground
       }
       const ex = plan.entry.x;
       front.decals!.push({ pts: [[ex - 2, off, floorZ], [ex + 2, off, floorZ], [ex + 2, off, floorZ + 8], [ex - 2, off, floorZ + 8]], fill: "#9b5a2a", stroke: "#4a2a12", strokeW: 1.4, closed: true });
+    }
+    // Garden face (y = r.y + r.h) of the main block: big sliding glass doors
+    // onto a terrace, so the back reads as the back and not as a blank wall.
+    if (r === plan.house) {
+      const rear = walls[2];
+      const yb = r.y + r.h + 0.08;
+      const span = r.w * 0.62, x0 = r.x + (r.w - span) / 2;
+      const n = Math.max(2, Math.min(4, Math.round(span / 12)));
+      const gap = 1.2, pw = (span - gap * (n - 1)) / n;
+      for (let i = 0; i < n; i++) {
+        const a = x0 + i * (pw + gap);
+        rear.decals!.push({ pts: [[a + pw, yb, floorZ], [a, yb, floorZ], [a, yb, floorZ + 8.5], [a + pw, yb, floorZ + 8.5]], fill: GARDEN_GLASS, stroke: "#2c6f80", strokeW: 2, closed: true });
+      }
     }
     faces.push(...walls, ...roofFaces(r, top, roof, "#6f747b"));
   }

@@ -27,37 +27,33 @@ import {
 } from "./types";
 import { LEVEL_FT } from "./terrain";
 import { edgeLengths, frontBoundaryY, rearBoundaryY } from "./parcel";
+import { characterSheet, designLook, lookSeedFor } from "./look";
 
+/** The style's shape language. Finishes and colours come from the look (look.ts). */
 const STYLE_BRIEF: Record<StyleId, { look: string; roof: string }> = {
   nw_midcentury: {
-    look:
-      "Pacific Northwest mid-century modern: long, low, horizontal lines; dark charcoal vertical cedar siding on the upper level; warm natural cedar and large panes of glass on the main level; a board-formed concrete base and chimney mass; warm cedar soffits; slim black window frames.",
+    look: "Pacific Northwest mid-century modern: long, low, horizontal lines; large panes of glass on the main level; a solid masonry base and chimney mass; deep soffits.",
     roof: "a thin flat or very low-slope roof with deep overhanging eaves",
   },
   contemporary: {
-    look:
-      "Clean contemporary Northwest: simple rectangular volumes; smooth off-white stucco or fibre-cement panels with warm wood accent cladding; large floor-to-ceiling windows with slim dark frames; minimal trim.",
+    look: "Clean contemporary Northwest: simple rectangular volumes, one of them picked out in the accent material; large floor-to-ceiling windows; minimal trim.",
     roof: "a flat roof with a slim parapet",
   },
   transitional: {
-    look:
-      "Transitional Northwest: traditional gabled forms with modern detailing; smooth painted siding or light stucco; dark-framed windows; a section of warm wood or stone at the entry; minimal trim; large, simply divided windows.",
-    roof: "medium-pitch gabled roofs in dark metal or shingle",
+    look: "Transitional Northwest: traditional gabled forms with modern detailing; minimal trim; large, simply divided windows.",
+    roof: "medium-pitch gabled roofs",
   },
   modern_farmhouse: {
-    look:
-      "Modern farmhouse: white vertical board-and-batten siding; black-framed windows; warm wood entry door and porch posts; a covered front porch; simple, crisp detailing.",
-    roof: "steep gabled roofs in dark standing-seam metal",
+    look: "Modern farmhouse: simple gabled volumes with crisp, plain detailing and a covered entry.",
+    roof: "steep gabled roofs",
   },
   craftsman: {
-    look:
-      "Northwest Craftsman: painted lap siding with shingle accents in the gables; tapered porch columns on stone bases; wide window casings; exposed rafter tails; a deep covered front porch.",
-    roof: "medium-pitch gabled roofs with wide eaves and architectural shingles",
+    look: "Northwest Craftsman: tapered porch columns on masonry bases; wide window casings; exposed rafter tails; a deep covered front porch.",
+    roof: "medium-pitch gabled roofs with wide eaves",
   },
   nw_traditional: {
-    look:
-      "Northwest traditional: natural cedar shingle siding with white trim; divided-light windows; a stone chimney; a welcoming covered entry.",
-    roof: "hipped and gabled roofs in dark shingle",
+    look: "Northwest traditional: shingled walls, a masonry chimney and a welcoming covered entry.",
+    roof: "hipped and gabled roofs",
   },
 };
 
@@ -179,20 +175,47 @@ function settingLine(view: ViewId, p: DesignPicks): string | null {
   return null;
 }
 
+/**
+ * The street face read from left to right, as seen from the front street.
+ * Names the garage's place against the WHOLE house (main block plus wing), so
+ * it can't drift to the middle of the facade.
+ */
+export function streetFaceOrder(p: DesignPicks, plan: SitePlan): string | null {
+  if (p.garageBays === 0 || !plan.garage || p.garageDoors !== "front") return null;
+  const h = plan.house, g = plan.garage, w = plan.wing;
+  const garageLeft = g.x < h.x + h.w / 2;
+  const wingLeft = w ? w.x + w.w <= h.x + 0.5 : false;
+  const wingRight = w ? w.x >= h.x + h.w - 0.5 : false;
+  const doors = `the ${p.garageBays} garage doors`;
+  const living = "the living part of the house with the one front door";
+  const parts = garageLeft ? [doors, living] : [living, doors];
+  if (wingLeft) parts.unshift("the wing");
+  if (wingRight) parts.push("the wing");
+  const outer = (garageLeft && !wingLeft) || (!garageLeft && !wingRight);
+  const side = garageLeft ? "left" : "right";
+  return `Reading the street face from left to right: ${parts.join(", then ")}. ${
+    outer
+      ? `The garage is the outermost ${side}-hand ${Math.round(g.w)} feet of the building: nothing is built to the ${side} of the garage doors, and they are NOT in the middle of the facade.`
+      : `The garage doors sit beside where the wing joins the main block.`
+  }`;
+}
+
 function garageLines(p: DesignPicks, plan: SitePlan): string[] {
   if (p.garageBays === 0 || !plan.garage) return ["There is no garage. Do not draw one."];
   const lines = [
     `An ATTACHED ${p.garageBays}-car garage, built into the main house under the same roof — it is part of the house, never a separate or detached building.`,
   ];
+  const side = plan.garage.x < plan.house.x + plan.house.w / 2 ? "left" : "right";
   if (p.garageDoors === "front") {
     lines.push(
-      `Exactly ${p.garageBays} garage doors, side by side, face ${p.frontStreetName || "the front street"} at the ${plan.garage.x < plan.house.x + plan.house.w / 2 ? "left" : "right"} end of the front elevation. Each is a solid sectional overhead door about 9 feet wide and 8 feet tall, in a finish that suits the house (flush timber or matte panel). One driveway runs straight from that street to the doors.`,
-      "The garage doors are a required part of the front elevation whatever the style. Do not replace them with windows, a glazed wall or a blank wall, and do not move them to another face.",
+      `Exactly ${p.garageBays} garage doors, side by side in one row, face ${p.frontStreetName || "the front street"} at the ${side} end of the front elevation. Each is about 9 feet wide and 8 feet tall. One driveway, as wide as the row of doors, runs straight from that street to them.`,
+      streetFaceOrder(p, plan)!,
+      "The garage doors are a required part of the front elevation whatever the style. Do not replace them with windows, a glazed wall or a blank wall, do not split them into two groups, and do not move them to another face.",
     );
   } else if (p.garageDoors === "side_street" && p.cornerLot) {
     lines.push(`The garage doors face ${p.sideStreetName || "the side street"} only. The driveway comes off ${p.sideStreetName || "the side street"}. There are NO garage doors and NO driveway on ${p.frontStreetName || "the front street"}.`);
   } else {
-    lines.push(`The garage doors face sideways into a paved entry court, NOT toward any street. No garage door is visible straight-on from ${p.frontStreetName || "the front street"}. The driveway enters from ${p.frontStreetName || "the front street"} along the ${plan.garage.x < plan.house.x + plan.house.w / 2 ? "left" : "right"} side of the lot.`);
+    lines.push(`The garage doors face sideways into a paved entry court, NOT toward any street. No garage door is visible straight-on from ${p.frontStreetName || "the front street"}. The driveway enters from ${p.frontStreetName || "the front street"} along the ${side} side of the lot.`);
   }
   return lines;
 }
@@ -219,11 +242,19 @@ function mustShow(view: ViewId, p: DesignPicks, plan: SitePlan): string[] {
   const items: string[] = [];
   const seesFront = view === "arrival" || view === "front" || view === "aerial" || view === "birdseye";
   if (p.garageBays > 0 && plan.garage) {
-    if (p.garageDoors === "front" && seesFront) items.push(`${p.garageBays} garage doors are clearly visible on the street face, with the driveway leading to them.`);
+    if (p.garageDoors === "front" && seesFront) {
+      const side = plan.garage.x < plan.house.x + plan.house.w / 2 ? "left" : "right";
+      items.push(`${p.garageBays} garage doors, in one row at the ${side} end of the street face, with the driveway leading to them. None in the middle of the house.`);
+    }
     if (view === "garden") items.push("No garage doors are visible from the garden.");
+  }
+  if (view === "garden") {
+    items.push("This is the back of the house: lawn and terrace in the foreground, and no street, driveway, car or front door anywhere in the picture.");
+    items.push("The picture is NOT a copy of the front photograph: it is the opposite face of the building.");
   }
   if (seesFront && view !== "birdseye") items.push("Exactly one front door is visible.");
   if (plan.wing) items.push("The house reads as an L: a main block with a smaller wing joined to it, not one long rectangle.");
+  items.push("Walls, window frames, roof, garage doors and front door match the character sheet exactly; nothing has been redesigned.");
   items.push(`The house has ${p.levels === 1 ? "one storey" : p.levels === 2 ? "two storeys" : "three storeys"} above ground${p.basement ? " plus the lower level where the ground falls away" : ""}.`);
   return ["CHECK BEFORE FINISHING — the photograph is wrong unless every one of these is true", ...items.map((t) => `- ${t}`), ""];
 }
@@ -279,15 +310,15 @@ function cameraLine(view: ViewId, p: DesignPicks, plan: SitePlan): string {
   const side = p.sideStreetName || "the side street";
   switch (view) {
     case "arrival":
-      return `VIEW — ${VIEW_LABELS[view]} (camera 1 on the plan). Three-quarter view from ${front} at eye level (5.5 feet), far enough back that the whole house is in frame, 35mm lens. Shows the front elevation, the front door and the approach. Soft late-afternoon light, lights on inside.`;
+      return `VIEW — ${VIEW_LABELS[view]} (camera 1 on the plan). Three-quarter view from ${front} at eye level (5.5 feet), far enough back that the whole house is in frame, 35mm lens. Shows the front elevation, the front door and the approach.`;
     case "front":
-      return `VIEW — ${VIEW_LABELS[view]} (camera 2 on the plan). Straight-on from across ${front}, eye level, 50mm lens, verticals kept perfectly straight. The whole ${ft(plan.house.w)} width of the house fits in frame with lawn on both sides. Even daylight.`;
+      return `VIEW — ${VIEW_LABELS[view]} (camera 2 on the plan). Straight-on from across ${front}, eye level, 50mm lens, verticals kept perfectly straight. The whole width of the house fits in frame with lawn on both sides.`;
     case "garden":
-      return `VIEW — ${VIEW_LABELS[view]} (camera 3 on the plan). From beyond the back of the rear garden looking at the whole rear elevation, eye level, 28mm lens. Large glazing opening onto a terrace at garden level. No streets, cars or garage doors are visible. Warm late-afternoon sun.`;
+      return `VIEW — ${VIEW_LABELS[view]} (camera 3 on the plan). This is the BACK of the house, seen from the far end of the rear garden, eye level, 28mm lens. The foreground is lawn and planting, then a paved terrace with outdoor furniture, then the rear wall with large sliding glass doors opening onto the terrace. The picture contains no street, sidewalk, driveway, car, garage door or front door: those are all on the other side of the house.`;
     case "aerial":
-      return `VIEW — ${VIEW_LABELS[view]} (camera 4 on the plan). Drone photograph from about 85 feet up at a three-quarter angle, looking down at about 45 degrees from over ${front}. The whole lot is in frame: the house and its roof, driveway, front garden, rear garden and terrace, with the street in the foreground and neighbouring roofs and mature trees around the edges. Golden-hour light, long soft shadows, interior and garden lights just on.`;
+      return `VIEW — ${VIEW_LABELS[view]} (camera 4 on the plan). Drone photograph from about 85 feet up at a three-quarter angle, looking down at about 45 degrees from over ${front}. The whole lot is in frame: the house and its roof, driveway, front garden, rear garden and terrace, with the street in the foreground and neighbouring roofs and mature trees around the edges.`;
     case "birdseye":
-      return `VIEW — ${VIEW_LABELS[view]}. Drone photograph from high above, looking almost straight down, with ${front} along the bottom of the frame. The WHOLE lot is in frame with a margin of street and neighbouring gardens around it, so the exact shape of the land and the outline of the roof read clearly together. The lot's boundary is visible on the ground as low clipped hedges or a thin fence line following the property line exactly. Clear midday light with short shadows. No labels, lines or text drawn on the image.`;
+      return `VIEW — ${VIEW_LABELS[view]}. Drone photograph from high above, looking almost straight down, with ${front} along the bottom of the frame. The WHOLE lot is in frame with a margin of street and neighbouring gardens around it, so the exact shape of the land and the outline of the roof read clearly together. The lot's boundary is visible on the ground as low clipped hedges or a thin fence line following the property line exactly. No labels, lines or text drawn on the image.`;
     case "side_street":
       return `VIEW — ${VIEW_LABELS[view]} (camera 6 on the plan). From ${side}, eye level, 35mm lens, looking at the short side of the house. From here the house is only ${ft(plan.house.h)} wide — narrow, not a long facade.`;
   }
@@ -301,6 +332,8 @@ export interface BriefOptions {
   hasMassingImage?: boolean;
   /** An earlier render of the same house is attached as the second reference image. */
   hasReferenceRender: boolean;
+  /** Seeds the property's look, so two properties don't get the same finishes. */
+  propertyKey?: string;
   city?: string;
   state?: string;
 }
@@ -320,60 +353,71 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
   const guide = Boolean(opts.hasMassingImage) || opts.hasPlanImage;
   if (opts.hasMassingImage) {
     refs.push(
-      "REFERENCE IMAGE 1 is a plain 3D block model of THIS house on THIS lot, seen from the exact camera position of the photograph you are making. It is the geometry, and it overrides any habit of drawing a typical house:",
-      `- Keep the building's outline exactly as the model shows it${plan.wing ? ": it is L-SHAPED, two blocks joined at a corner, NOT a single rectangle" : ""}. Same number of storeys, same roof form, same proportions, same position in the frame.`,
+      "IMAGE 1 — GEOMETRY. A plain 3D block model of THIS house on THIS lot, seen from the exact camera position of the photograph you are making. Turn it into the photograph: preserve its exact layout, proportions and perspective. It overrides any habit of drawing a typical house.",
+      "KEEP from image 1, unchanged:",
+      `- The building's outline${plan.wing ? ": it is L-SHAPED, two blocks joined at a corner, NOT a single rectangle" : ""}. Same number of storeys, same roof form, same proportions, same position in the frame.`,
       picks.garageBays > 0 && picks.garageDoors === "front" && view !== "garden"
-        ? `- The BLUE panelled rectangles on the model are GARAGE DOORS: there are exactly ${picks.garageBays} of them. Each must appear in the photograph as a real sectional garage door in that same place, with the driveway running up to it. They are not windows, not glazing and not blank wall. The brown rectangle is the one front door.`
-        : "- The brown rectangle on the model is the one front door. Keep it where the model has it and add no others.",
-      "- Keep the lot's outline (the darker green shape with a dark edge), the streets (grey bands) and the driveway (pale strip) where the model has them. The lot is the shape shown, not a rectangle, unless the model shows a rectangle.",
-      "- Keep the slope of the ground as the model shows it.",
-      "Then replace every flat model surface with the real thing described below: real cladding, windows on every floor, a real roof, paving, planting, neighbours, sky and light. Nothing in the result may look like a model, and no part of the model's flat colours, outlines or floor lines may remain.",
+        ? `- The BLUE panelled rectangles are GARAGE DOORS: exactly ${picks.garageBays} of them. Each becomes a real sectional garage door in that same place, with the driveway running up to it. They are not windows, not glazing and not blank wall, and none may move toward the middle of the house. The brown rectangle is the one front door.`
+        : "- The brown rectangle is the one front door. Keep it where the model has it and add no others.",
+      "- The lot's outline (the darker green shape with a dark edge), the streets (grey bands) and the driveway (pale strip). The lot is the shape shown, not a rectangle, unless the model shows a rectangle.",
+      "- The slope of the ground.",
+      ...(view === "garden"
+        ? ["- The pale blue panels: large sliding glass doors on the BACK wall, opening onto the pale terrace slab."]
+        : []),
+      "CHANGE: replace every flat model surface with the real materials of the character sheet below, and add windows on every floor, a real roof, paving, planting, neighbouring houses, sky and light. Nothing in the result may look like a model: no flat colours, outlines, floor lines or blue rectangles may remain.",
     );
   } else if (opts.hasPlanImage) {
     refs.push(
-      "REFERENCE IMAGE 1 is a to-scale site plan (front street at the bottom, numbered red camera positions). Use it ONLY for layout: where the house, garage, driveway, front door and streets are, and where the camera stands. Do NOT reproduce the plan, its labels, its colours or its numbers in the output.",
+      "IMAGE 1 — LAYOUT ONLY. A to-scale site plan (front street at the bottom, numbered red camera positions). Use it ONLY for where the house, garage, driveway, front door and streets are, and where the camera stands. Do NOT reproduce the plan, its labels, its colours or its numbers in the output.",
     );
   }
   if (opts.hasReferenceRender) {
+    const n = guide ? 2 : 1;
+    const shapeFrom = opts.hasMassingImage ? "image 1" : "the description below";
     refs.push(
-      `REFERENCE IMAGE ${guide ? 2 : 1} is an earlier photograph of this same house. Match its materials, colours, window style, roof finish and planting palette exactly — this must look like another photograph of the same building on the same day. Take ONLY the look from it: the building's shape and the camera position come from ${opts.hasMassingImage ? "reference image 1" : "the description below"}, not from that photograph.`,
+      view === "garden" || view === "side_street"
+        ? `IMAGE ${n} — MATERIAL SAMPLE ONLY. An earlier photograph of the FRONT of this same house. You are photographing ${view === "garden" ? "the BACK" : "the SIDE"} of it, which that photograph does not show. Take from it the cladding, colours, window frames, roof finish and planting, and nothing else. Do NOT copy its composition or anything on its street face: ${view === "garden" ? "no garage doors, no driveway, no parked car, no front door, no street and no sidewalk appear in this picture" : "the garage doors and front door stay on the street face, seen at most at a sharp angle"}. The shape and viewpoint come from ${shapeFrom}.`
+        : `IMAGE ${n} — THE LOOK. An earlier photograph of this same house. Match its materials, colours, window style, roof finish, garage doors, front door, planting and light exactly: this must be another photograph of the same building on the same day. Take ONLY the look from it. The building's shape, the position of every door and the camera position come from ${shapeFrom}, not from that photograph.`,
     );
   }
 
+  const look = designLook(picks.style, lookSeedFor(opts.propertyKey, picks.lookSeed));
+  const porch = picks.frontCharacter === "porch";
+  const refImage = opts.hasReferenceRender ? (guide ? 2 : 1) : 0;
+
+  // Order follows the image model's own guidance: what the inputs are for,
+  // then scene, subject, details, this view, and the constraints last.
   const lines = [
-    `Photorealistic architectural photograph of a newly built single-family house${where ? ` in ${where}` : ""}. It must look like a real photograph of a real building, not a 3D model or illustration.`,
-    ...refs,
+    `Photorealistic architectural photograph of a newly built single-family house${where ? ` in ${where}` : ""}. It is one of a set of photographs of the SAME house taken on the same day from different positions. It must look like a real photograph of a real building, not a 3D model or illustration.`,
+    ...(refs.length ? ["", "INPUT IMAGES", ...refs] : []),
     "",
-    "SITE",
+    "SCENE",
     ...lotLines(picks, plan, front),
     ...(settingLine(view, picks) ? [settingLine(view, picks)!] : []),
     ...terrainLines(view, picks, plan),
     siting(picks, plan, front),
     "",
-    "MASSING — get the scale right",
+    "THE BUILDING — shape and size",
+    `${STYLE_LABELS[picks.style]}. ${style.look}`,
     `The ${plan.wing ? "main block of the house" : "house"} is ${ft(plan.house.w)} wide (${carLengths(plan.house.w)}) and ${ft(plan.house.h)} deep, ${levelsWord} above ground${picks.basement ? lowerLevelWords(picks) : ", with no basement showing"}, about ${sf(prog.totalSqft)} in total.`,
     ...(plan.wing ? [wingLine(plan)] : []),
     `Total height is only ${ft(prog.heightFt)} to the top of the roof, ${shapeLine(roof)} Floor-to-floor height is about 10 feet.`,
     plan.upperEnvelope
       ? `The upper level is narrower than the main level: it steps in from the side walls, leaving a strip of lower roof along the sides. Nothing cantilevers out beyond the floor below.`
       : `Upper floors sit directly over the floor below. Nothing cantilevers out beyond the floor below.`,
-    "",
-    "STYLE AND MATERIALS",
-    `${STYLE_LABELS[picks.style]}. ${style.look}`,
-    ...(picks.garageBays > 0 && plan.garage && picks.garageDoors === "front"
-      ? ["On the street face, the glass, timber and masonry described above belong to the living part of the house. The garage end of that face is taken up by the garage doors."]
-      : []),
     `Roof: ${roofText}.${roof === "gable" || roof === "hip" ? " Keep the pitch moderate so the whole house stays within the height above." : ""}`,
     ...(picks.frontCharacter && picks.frontCharacter !== "auto" ? [FRONT_BRIEF[picks.frontCharacter]] : []),
-    `Upper-level windows are LARGE — generous, well-proportioned openings, not small punched windows.`,
     "",
-    "ENTRY, GARAGE AND DRIVEWAY",
+    view === "garden" ? "ENTRY, GARAGE AND DRIVEWAY — these are on the STREET side of the house and are NOT visible in this picture; listed only so the building is understood" : "ENTRY, GARAGE AND DRIVEWAY",
     `Exactly ONE front door, clearly visible on the elevation facing ${front}, reached by a paved walk and a few low, wide steps at most.`,
     ...garageLines(picks, plan),
     "",
-    "LANDSCAPE",
-    "Mature but low, tidy planting: lawn, ground cover, a few specimen trees set well away from the house. Planting must NOT hide the house. No tall hedges across the front.",
-    "For scale, include one adult walking on the path and one mid-size SUV parked on the driveway or at the kerb.",
+    "CHARACTER SHEET — this house looks exactly like this in every photograph of the set. Do not redesign it, recolour it or swap any material.",
+    ...characterSheet(look, { roof, garageBays: plan.garage ? picks.garageBays : 0, porch }),
+    ...(refImage ? [`Where image ${refImage} and this sheet agree, match image ${refImage} exactly. If they differ, this sheet wins.`] : []),
+    view === "garden"
+      ? "For scale, include one adult on the terrace. No vehicles."
+      : "For scale, include one adult walking on the path and one mid-size SUV parked on the driveway or at the kerb.",
   ];
   if (picks.notes.trim()) lines.push("", "THE OWNER'S OWN DESCRIPTION — follow it where it does not conflict with the rules above", picks.notes.trim());
   lines.push(
@@ -382,7 +426,7 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     "",
     ...mustShow(view, picks, plan),
     "OUTPUT",
-    "High-end architectural photography: sharp, realistic, natural colour, no lens distortion. No text, captions, watermarks, dimensions, arrows or plan drawings anywhere in the image.",
+    "High-end architectural photography: sharp, realistic, natural colour, no lens distortion, no dramatic colour grading. No text, captions, watermarks, dimensions, arrows or plan drawings anywhere in the image.",
   );
   return lines.join("\n");
 }

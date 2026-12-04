@@ -30,6 +30,14 @@ const FLOOR_TO_FLOOR = 10.5;
 const ROOF_ALLOWANCE = { flat: 2, shed: 3.5, gable: 7, hip: 6 } as const;
 /** Share of the envelope a real footprint can use once it has corners and offsets. */
 const ENVELOPE_USE = 0.92;
+/** Which end of the main block a side wing is joined to, as seen from the front street. */
+export function wingSide(house: Rect, wing: Rect | null): "left" | "right" | null {
+  if (!wing) return null;
+  if (wing.x >= house.x + house.w - 0.5) return "right";
+  if (wing.x + wing.w <= house.x + 0.5) return "left";
+  return null; // behind the main block
+}
+
 /** Stay a little under the coverage cap — eaves and porches usually count. */
 const COVERAGE_USE = 0.95;
 const BASEMENT_SHARE = 0.8;
@@ -162,8 +170,6 @@ export function computeSitePlan(
   const wingSqft = wing ? (wing as Rect).w * (wing as Rect).h : 0;
   footprint = hw * hh + wingSqft;
 
-  // Garage sits at the end away from the side street unless its doors face that street.
-  const garageOnLeft = picks.garageDoors === "side_street" ? streetLeft : !streetLeft;
   const slackX = envelope.w - hw;
   const slackY = envelope.h - hh;
   const house: Rect = fitted ?? {
@@ -172,6 +178,13 @@ export function computeSitePlan(
     w: hw,
     h: hh,
   };
+  // Garage sits at the end away from the side street unless its doors face that street.
+  let garageOnLeft = picks.garageDoors === "side_street" ? streetLeft : !streetLeft;
+  // A wing joined to one end of the main block makes that end the middle of
+  // the whole house. The garage belongs at an outer end, so it goes to the
+  // other one (unless its doors must face the side street).
+  const wingEnd = wingSide(house, wing);
+  if (wingEnd && picks.garageDoors !== "side_street") garageOnLeft = wingEnd === "right";
   /** The front lot line below a point (y = 0 on a rectangle). */
   const frontLine = (x: number) => (shape ? frontBoundaryY(shape.pts, x) ?? 0 : 0);
 
