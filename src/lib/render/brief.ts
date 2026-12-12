@@ -28,6 +28,7 @@ import {
 import { LEVEL_FT } from "./terrain";
 import { edgeLengths, frontBoundaryY, rearBoundaryY } from "./parcel";
 import { characterSheet, designLook, lookSeedFor } from "./look";
+import { siteGrades, type SiteGrades } from "./massing";
 
 /** The style's shape language. Finishes and colours come from the look (look.ts). */
 const STYLE_BRIEF: Record<StyleId, { look: string; roof: string }> = {
@@ -125,15 +126,11 @@ export function terrainLines(view: ViewId, p: DesignPicks, plan: SitePlan): stri
     } else {
       lines.push(
         `${front} climbs from ${low} to ${high} past the lot: the ground at the ${high}-hand side of the lot is ${feet(cross)} higher than at the ${low}-hand side (roughly a ${pct}% grade along the street).`,
-        `Draw it honestly: the road, kerb and sidewalk visibly run uphill toward the ${high}; the front lawn tilts with them; the house keeps level floors, so more foundation wall is exposed at the ${low} (downhill) end and the ${high} (uphill) end sits close to the ground. The neighbouring house on the ${high} sits higher, the one on the ${low} sits lower.`,
+        `Draw it honestly: the road, kerb and sidewalk visibly run uphill toward the ${high}, and the front lawn tilts with them. The neighbouring house on the ${high} sits higher, the one on the ${low} sits lower.`,
       );
       if (plan.garage && p.garageBays > 0 && p.garageDoors === "front") {
         const garageSide = plan.garage.x < plan.house.x + plan.house.w / 2 ? "left" : "right";
-        lines.push(
-          garageSide === low
-            ? `The garage is at the downhill (${low}) end, so its floor is near street level and the driveway is short and close to level.`
-            : `The garage is at the uphill (${high}) end, so the driveway rises gently from the street to the doors.`,
-        );
+        if (garageSide === high) lines.push(`The garage is at the uphill (${high}) end, so the driveway rises gently from the street to the doors.`);
       }
     }
   }
@@ -152,11 +149,97 @@ export function terrainLines(view: ViewId, p: DesignPicks, plan: SitePlan): stri
       );
     }
   }
+  lines.push(...baseLines(view, p, plan));
   lines.push(
-    p.terrain === "steep"
-      ? "This is a clearly sloping site, but keep it believable for a residential street — no cliffs, no stilts, no dramatic hillside."
-      : "Keep the slope modest and believable. Do NOT flatten the site, and do NOT exaggerate it into a hillside or view lot.",
+    "The slope must read at a glance: someone looking at the photograph should see, without being told, that the ground is not level. A flat lawn and a level road are WRONG here. Keep it a real residential street all the same: no cliffs, no stilts.",
   );
+  return lines;
+}
+
+const wholeFt = (n: number) => `about ${Math.max(1, Math.round(n))} feet`;
+
+/**
+ * What the slope does to the building, in things that can be seen and counted:
+ * how much base wall shows at each end, and where the garage floor sits. These
+ * numbers come from the same levels the block model is drawn with.
+ */
+function baseLines(view: ViewId, p: DesignPicks, plan: SitePlan): string[] {
+  const g = siteGrades(plan, p);
+  const out: string[] = [];
+  if (view === "garden") {
+    if (g.daylight !== "rear" && g.exposure.rear >= 2.5) out.push(`On this face ${wholeFt(g.exposure.rear)} of masonry base shows between the terrace and the main floor.`);
+    return out;
+  }
+  if (view === "birdseye") return out;
+  const l = g.frontLeftFt, r = g.frontRightFt;
+  if (Math.abs(l - r) >= 1.5) {
+    const [lowSide, lowFt, highFt] = l > r ? ["left", l, r] : ["right", r, l];
+    out.push(
+      `Along the street face the floors are level but the ground is not: at the ${lowSide} end ${wholeFt(lowFt)} of masonry base wall shows between the ground and the main-floor line, tapering to ${highFt < 1.5 ? "almost nothing" : wholeFt(highFt)} at the ${lowSide === "left" ? "right" : "left"} end. That tapering wedge of base wall must be visible.`,
+    );
+  } else if (l >= 3) {
+    out.push(`${wholeFt(l)} of masonry base wall shows between the ground and the main-floor line along the street face.`);
+  }
+  if (g.garageZ !== null && p.garageDoors === "front" && g.floorZ - g.garageZ >= 2) {
+    out.push(`The garage floor is at driveway level, ${wholeFt(g.floorZ - g.garageZ)} lower than the main floor: the garage doors stand on the driveway, and their tops sit lower than the top of the front door.`);
+  }
+  return out;
+}
+
+/** The walk up to the front door, from the levels the model uses. */
+function entrySteps(g: SiteGrades): string {
+  const steps = Math.round((g.entryRiseFt * 12) / 7);
+  return steps <= 3 ? "a paved walk and a few low, wide steps at most" : `a paved walk and a flight of about ${steps} wide steps, because the main floor is ${wholeFt(g.entryRiseFt)} above the ground there`;
+}
+
+/** How many levels of windows the visible faces show in this view. */
+function levelsSeen(view: ViewId, p: DesignPicks, g: SiteGrades): string | null {
+  if (!p.basement || !g.daylight) return null;
+  const upper = p.levels === 1 ? "the main floor" : p.levels === 2 ? "the main floor, then the upper floor" : "the main floor, then two upper floors";
+  const n = p.levels + 1;
+  const word = n === 2 ? "TWO" : n === 3 ? "THREE" : "FOUR";
+  if (view === "garden" && g.daylight === "rear") {
+    return `From the garden the house shows ${word} levels of glazing, one above the other: at garden level the daylight lower level, with full-height sliding glass doors opening straight onto the terrace; then ${upper}. The rear wall is ${wholeFt(g.exposure.rear + p.levels * 10)} tall from terrace to eaves, a full storey taller than the street face. It is NOT a ${p.levels === 2 ? "two" : p.levels === 1 ? "one" : "three"}-storey wall.`;
+  }
+  if (view === "garden") return null;
+  if (g.daylight === "left" || g.daylight === "right") {
+    return `At the ${g.daylight}-hand end, where the ground is lowest, the lower level is above ground and has its own windows, so that end wall shows ${word.toLowerCase()} levels of windows.`;
+  }
+  if (g.daylight === "rear" && (view === "aerial" || view === "side_street")) {
+    return `Toward the back the ground drops and the lower level comes out of the ground: the side walls show ${word.toLowerCase()} levels of windows at their rear end.`;
+  }
+  return null;
+}
+
+/**
+ * The side-street view, said in lefts and rights: which wall faces the camera
+ * and which wall carries the garage doors.
+ */
+export function sideStreetLines(p: DesignPicks, plan: SitePlan): string[] {
+  const cam = plan.cameras.find((c) => c.viewId === "side_street");
+  if (!cam) return [];
+  const h = plan.house, w = plan.wing;
+  const x0 = Math.min(h.x, w ? w.x : h.x), x1 = Math.max(h.x + h.w, w ? w.x + w.w : h.x + h.w);
+  const camLeft = cam.x < (x0 + x1) / 2;
+  const fx = cam.tx - cam.x, fy = cam.ty - cam.y;
+  // Screen-right for a camera looking along (fx, fy) in the plan's frame.
+  const sx = (px: number, py: number) => (px - cam.x) * fy - (py - cam.y) * fx;
+  const sideWall = sx(camLeft ? x0 : x1, h.y + h.h / 2);
+  const frontWall = sx((x0 + x1) / 2, h.y);
+  const sideOn = sideWall < frontWall ? "LEFT" : "RIGHT";
+  const frontOn = sideOn === "LEFT" ? "RIGHT" : "LEFT";
+  const side = p.sideStreetName || "the side street", front = p.frontStreetName || "the front street";
+  const lines = [
+    `In this picture the wall on the ${sideOn} is the end wall of the house, facing ${side}. It has ordinary windows on each floor and NOTHING else: no garage door, no front door, no driveway in front of it.`,
+  ];
+  if (p.garageBays > 0 && plan.garage && p.garageDoors === "front") {
+    const garageNear = camLeft ? plan.garage.x < h.x + h.w / 2 : plan.garage.x >= h.x + h.w / 2;
+    lines.push(
+      `The wall on the ${frontOn}, running away from the camera, is the street face on ${front}. All ${p.garageBays} garage doors are on THAT wall${garageNear ? ", at the end nearest the camera, with the front door beyond them" : ", at its far end, beyond the front door"}, seen at an angle. The driveway meets ${front}, on the ${frontOn.toLowerCase()} of the picture.`,
+    );
+  } else {
+    lines.push(`The wall on the ${frontOn}, running away from the camera, is the street face on ${front}, with the front door.`);
+  }
   return lines;
 }
 
@@ -221,12 +304,11 @@ function garageLines(p: DesignPicks, plan: SitePlan): string[] {
 }
 
 /** A lower level: buried on a flat lot, opening to daylight on the low side of a sloping one. */
-function lowerLevelWords(p: DesignPicks): string {
-  const cross = p.crossRiseFt ?? 0, depth = p.depthRiseFt ?? 0;
-  if (Math.abs(cross) < 4 && Math.abs(depth) < 4) return " over a lower level that is mostly below grade";
-  // The low side is where the ground falls away.
-  const low = Math.abs(depth) >= Math.abs(cross) ? (depth > 0 ? "street" : "rear garden") : cross > 0 ? "left" : "right";
-  return ` over a daylight lower level: the slope buries it on the uphill side and it opens at ground level, with full-height windows and doors, on the ${low === "street" || low === "rear garden" ? low : `${low}-hand`} side`;
+function lowerLevelWords(p: DesignPicks, plan: SitePlan): string {
+  const g = siteGrades(plan, p);
+  if (!g.daylight) return " over a lower level that is mostly below grade";
+  const low = g.daylight === "rear" ? "rear garden" : g.daylight === "front" ? "street" : `${g.daylight}-hand`;
+  return ` over a daylight lower level: the slope buries it on the uphill side and it opens at ground level, with full-height windows and doors, on the ${low} side`;
 }
 
 /** Where the wing of an L-shaped house sits, as seen from the front street. */
@@ -247,6 +329,14 @@ function mustShow(view: ViewId, p: DesignPicks, plan: SitePlan): string[] {
       items.push(`${p.garageBays} garage doors, in one row at the ${side} end of the street face, with the driveway leading to them. None in the middle of the house.`);
     }
     if (view === "garden") items.push("No garage doors are visible from the garden.");
+  }
+  const g = siteGrades(plan, p);
+  if (view === "garden" && p.basement && g.daylight === "rear") {
+    items.push(`${p.levels + 1} levels of glazing are stacked on the rear wall, and the lowest one has sliding doors opening onto the terrace at garden level.`);
+  }
+  if (view === "side_street") items.push("No garage door is on the wall facing the side street; the garage doors are on the other visible wall.");
+  if (view !== "birdseye" && (Math.abs(p.crossRiseFt ?? 0) >= LEVEL_FT || Math.abs(p.depthRiseFt ?? 0) >= LEVEL_FT)) {
+    items.push("The ground visibly slopes. The lawn and road are not level, and more base wall shows at the downhill end of the house.");
   }
   if (view === "garden") {
     items.push("This is the back of the house: lawn and terrace in the foreground, and no street, driveway, car or front door anywhere in the picture.");
@@ -314,13 +404,13 @@ function cameraLine(view: ViewId, p: DesignPicks, plan: SitePlan): string {
     case "front":
       return `VIEW — ${VIEW_LABELS[view]} (camera 2 on the plan). Straight-on from across ${front}, eye level, 50mm lens, verticals kept perfectly straight. The whole width of the house fits in frame with lawn on both sides.`;
     case "garden":
-      return `VIEW — ${VIEW_LABELS[view]} (camera 3 on the plan). This is the BACK of the house, seen from the far end of the rear garden, eye level, 28mm lens. The foreground is lawn and planting, then a paved terrace with outdoor furniture, then the rear wall with large sliding glass doors opening onto the terrace. The picture contains no street, sidewalk, driveway, car, garage door or front door: those are all on the other side of the house.`;
+      return `VIEW — ${VIEW_LABELS[view]} (camera 3 on the plan). This is the BACK of the house, seen from the far end of the rear garden, eye level, 28mm lens. The foreground is lawn and planting, then a paved terrace with outdoor furniture, then the rear wall with large sliding glass doors opening onto the terrace${siteGrades(plan, p).daylight === "rear" && p.basement ? " from the daylight lower level" : ""}. The picture contains no street, sidewalk, driveway, car, garage door or front door: those are all on the other side of the house.`;
     case "aerial":
       return `VIEW — ${VIEW_LABELS[view]} (camera 4 on the plan). Drone photograph from about 85 feet up at a three-quarter angle, looking down at about 45 degrees from over ${front}. The whole lot is in frame: the house and its roof, driveway, front garden, rear garden and terrace, with the street in the foreground and neighbouring roofs and mature trees around the edges.`;
     case "birdseye":
       return `VIEW — ${VIEW_LABELS[view]}. Drone photograph from high above, looking almost straight down, with ${front} along the bottom of the frame. The WHOLE lot is in frame with a margin of street and neighbouring gardens around it, so the exact shape of the land and the outline of the roof read clearly together. The lot's boundary is visible on the ground as low clipped hedges or a thin fence line following the property line exactly. No labels, lines or text drawn on the image.`;
     case "side_street":
-      return `VIEW — ${VIEW_LABELS[view]} (camera 6 on the plan). From ${side}, eye level, 35mm lens, looking at the short side of the house. From here the house is only ${ft(plan.house.h)} wide — narrow, not a long facade.`;
+      return `VIEW — ${VIEW_LABELS[view]} (camera 6 on the plan). From ${side}, eye level, 35mm lens, looking at the corner of the house so that two walls show. ${sideStreetLines(p, plan).join(" ")} The end wall is only ${ft(plan.house.h)} wide: narrow, not a long facade.`;
   }
 }
 
@@ -349,6 +439,9 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
   // A picked roofline replaces the style's own; "auto" keeps the style's wording.
   const roofText = picks.roof && picks.roof !== "auto" ? ROOF_BRIEF[roof] : style.roof;
 
+  const grades = siteGrades(plan, picks);
+  const walkOut = picks.basement && grades.daylight === "rear";
+
   const refs: string[] = [];
   const guide = Boolean(opts.hasMassingImage) || opts.hasPlanImage;
   if (opts.hasMassingImage) {
@@ -360,9 +453,10 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
         ? `- The BLUE panelled rectangles are GARAGE DOORS: exactly ${picks.garageBays} of them. Each becomes a real sectional garage door in that same place, with the driveway running up to it. They are not windows, not glazing and not blank wall, and none may move toward the middle of the house. The brown rectangle is the one front door.`
         : "- The brown rectangle is the one front door. Keep it where the model has it and add no others.",
       "- The lot's outline (the darker green shape with a dark edge), the streets (grey bands) and the driveway (pale strip). The lot is the shape shown, not a rectangle, unless the model shows a rectangle.",
-      "- The slope of the ground.",
+      "- The slope of the ground: the tilt of the lawn and of the road edge against the level floor lines, and the darker band at the foot of the walls. That band is the masonry base or lower level, and it is taller where the ground is lower. Keep its taper.",
+      "- The dark grey-blue rectangles are windows. Keep a window at each one, on the same floor; add more windows where the walls are blank, but never a door.",
       ...(view === "garden"
-        ? ["- The pale blue panels: large sliding glass doors on the BACK wall, opening onto the pale terrace slab."]
+        ? [`- The pale blue panels: large sliding glass doors on the BACK wall${walkOut ? ", in the LOWEST of the levels shown, at garden level," : ""} opening onto the pale terrace slab.`]
         : []),
       "CHANGE: replace every flat model surface with the real materials of the character sheet below, and add windows on every floor, a real roof, paving, planting, neighbouring houses, sky and light. Nothing in the result may look like a model: no flat colours, outlines, floor lines or blue rectangles may remain.",
     );
@@ -381,6 +475,7 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     );
   }
 
+  const seen = levelsSeen(view, picks, grades);
   const look = designLook(picks.style, lookSeedFor(opts.propertyKey, picks.lookSeed));
   const porch = picks.frontCharacter === "porch";
   const refImage = opts.hasReferenceRender ? (guide ? 2 : 1) : 0;
@@ -399,18 +494,19 @@ export function buildBrief(view: ViewId, picks: DesignPicks, plan: SitePlan, opt
     "",
     "THE BUILDING — shape and size",
     `${STYLE_LABELS[picks.style]}. ${style.look}`,
-    `The ${plan.wing ? "main block of the house" : "house"} is ${ft(plan.house.w)} wide (${carLengths(plan.house.w)}) and ${ft(plan.house.h)} deep, ${levelsWord} above ground${picks.basement ? lowerLevelWords(picks) : ", with no basement showing"}, about ${sf(prog.totalSqft)} in total.`,
+    `The ${plan.wing ? "main block of the house" : "house"} is ${ft(plan.house.w)} wide (${carLengths(plan.house.w)}) and ${ft(plan.house.h)} deep, ${levelsWord} above ground${picks.basement ? lowerLevelWords(picks, plan) : ", with no basement showing"}, about ${sf(prog.totalSqft)} in total.`,
     ...(plan.wing ? [wingLine(plan)] : []),
-    `Total height is only ${ft(prog.heightFt)} to the top of the roof, ${shapeLine(roof)} Floor-to-floor height is about 10 feet.`,
+    ...(seen ? [seen] : []),
+    `Total height is only ${ft(prog.heightFt)} above the main floor to the top of the roof, ${shapeLine(roof)} Floor-to-floor height is about 10 feet.`,
     plan.upperEnvelope
       ? `The upper level is narrower than the main level: it steps in from the side walls, leaving a strip of lower roof along the sides. Nothing cantilevers out beyond the floor below.`
       : `Upper floors sit directly over the floor below. Nothing cantilevers out beyond the floor below.`,
     `Roof: ${roofText}.${roof === "gable" || roof === "hip" ? " Keep the pitch moderate so the whole house stays within the height above." : ""}`,
     ...(picks.frontCharacter && picks.frontCharacter !== "auto" ? [FRONT_BRIEF[picks.frontCharacter]] : []),
     "",
-    view === "garden" ? "ENTRY, GARAGE AND DRIVEWAY — these are on the STREET side of the house and are NOT visible in this picture; listed only so the building is understood" : "ENTRY, GARAGE AND DRIVEWAY",
-    `Exactly ONE front door, clearly visible on the elevation facing ${front}, reached by a paved walk and a few low, wide steps at most.`,
-    ...garageLines(picks, plan),
+    ...(view === "garden"
+      ? ["ENTRY, GARAGE AND DRIVEWAY", `The one front door, the ${picks.garageBays > 0 && plan.garage ? "attached garage, its doors" : "front walk"} and the driveway are all on the STREET side of the house. None of them appears in this picture.`]
+      : ["ENTRY, GARAGE AND DRIVEWAY", `Exactly ONE front door, clearly visible on the elevation facing ${front}, reached by ${entrySteps(grades)}.`, ...garageLines(picks, plan)]),
     "",
     "CHARACTER SHEET — this house looks exactly like this in every photograph of the set. Do not redesign it, recolour it or swap any material.",
     ...characterSheet(look, { roof, garageBays: plan.garage ? picks.garageBays : 0, porch }),

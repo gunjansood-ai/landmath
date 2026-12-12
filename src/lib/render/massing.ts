@@ -137,12 +137,82 @@ function roofFaces(r: Rect, top: number, roof: ReturnType<typeof effectiveRoof>,
   return faces;
 }
 
-/** The scene: ground, streets, lot, driveway and the house as boxes. */
-function buildScene(plan: SitePlan, picks: DesignPicks): { faces: Face[]; ground: (x: number, y: number) => number; floorZ: number; mustSee: V3[]; lotPts: V3[] } {
+/** Colour of plain windows on the model (named in the brief). */
+export const MODEL_WINDOW = "#54687a";
+/** Wall height that must show above ground before a lower level counts as opening to daylight. */
+const DAYLIGHT_FT = 6.5;
+
+export type FaceSide = "front" | "rear" | "left" | "right";
+
+/**
+ * Levels of the ground and the floors, worked out once and used by both the
+ * block model and the brief so the words and the picture agree.
+ */
+export interface SiteGrades {
+  ground: (x: number, y: number) => number;
+  /** Main-floor level. */
+  floorZ: number;
+  /** Garage floor: at driveway level, at or below the main floor. */
+  garageZ: number | null;
+  /** Main floor above the ground at the front door, ft. */
+  entryRiseFt: number;
+  /** Base wall showing below the main floor at the two front corners of the whole building, ft. */
+  frontLeftFt: number;
+  frontRightFt: number;
+  /** Base wall showing below the main floor at the middle of each face of the main block, ft. */
+  exposure: Record<FaceSide, number>;
+  /** The face where the lower level opens at ground level, if it does. */
+  daylight: FaceSide | null;
+}
+
+export function siteGrades(plan: SitePlan, picks: DesignPicks): SiteGrades {
   const W = plan.lot.w, D = plan.lot.d;
   const crossRise = picks.crossRiseFt ?? 0, depthRise = picks.depthRiseFt ?? 0;
   // The measured slope as one tilted plane across the lot.
   const ground = (x: number, y: number) => crossRise * (x / W - 0.5) + depthRise * (y / D - 0.5);
+  const h = plan.house;
+  const blocks: Rect[] = [h, ...(plan.wing ? [plan.wing] : [])].filter((r) => r.w > 1 && r.h > 1);
+  const cz = blocks.flatMap((r) => [ground(r.x, r.y), ground(r.x + r.w, r.y), ground(r.x + r.w, r.y + r.h), ground(r.x, r.y + r.h)]);
+  const hi = cz.length ? Math.max(...cz) : 0, lo = cz.length ? Math.min(...cz) : 0;
+  // The main floor sits just above the highest ground it touches. With a lower
+  // level it may rise up to 3 ft more (a few entry steps) so that level gets
+  // full height on the low side; any more than that is excavation, not height.
+  let floorZ = hi + 0.5;
+  if (picks.basement) floorZ += Math.max(0, Math.min(3, lo + 9 - floorZ));
+  const mid: Record<FaceSide, [number, number]> = {
+    front: [h.x + h.w / 2, h.y],
+    rear: [h.x + h.w / 2, h.y + h.h],
+    left: [h.x, h.y + h.h / 2],
+    right: [h.x + h.w, h.y + h.h / 2],
+  };
+  const exposure = Object.fromEntries((Object.keys(mid) as FaceSide[]).map((k) => [k, floorZ - ground(...mid[k])])) as Record<FaceSide, number>;
+  let daylight: FaceSide | null = null;
+  if (picks.basement) {
+    // The garden side wins a near-tie: that is where a walk-out level is wanted.
+    const order: FaceSide[] = ["rear", "left", "right", "front"];
+    const best = order.reduce((a, b) => (exposure[b] > exposure[a] + 1 ? b : a));
+    if (exposure[best] >= DAYLIGHT_FT) daylight = best;
+  }
+  const x0 = Math.min(...blocks.map((r) => r.x)), x1 = Math.max(...blocks.map((r) => r.x + r.w));
+  const g = plan.garage;
+  const garageZ = g && picks.garageBays > 0 ? Math.min(floorZ, Math.max(ground(g.x, g.y), ground(g.x + g.w, g.y)) + 0.2) : null;
+  return {
+    ground,
+    floorZ,
+    garageZ,
+    entryRiseFt: floorZ - ground(plan.entry.x, plan.entry.y - 4),
+    frontLeftFt: floorZ - ground(x0, h.y),
+    frontRightFt: floorZ - ground(x1, h.y),
+    exposure,
+    daylight,
+  };
+}
+
+/** The scene: ground, streets, lot, driveway and the house as boxes. */
+function buildScene(plan: SitePlan, picks: DesignPicks): { faces: Face[]; ground: (x: number, y: number) => number; floorZ: number; mustSee: V3[]; lotPts: V3[] } {
+  const W = plan.lot.w, D = plan.lot.d;
+  const grades = siteGrades(plan, picks);
+  const { ground, floorZ } = grades;
   const g = (x: number, y: number, lift = 0): V3 => [x, y, ground(x, y) + lift];
   const faces: Face[] = [];
 
@@ -198,51 +268,84 @@ function buildScene(plan: SitePlan, picks: DesignPicks): { faces: Face[]; ground
   // The house. One floor level for every block; on a slope the low side
   // shows more wall, and a lower level opens there.
   const blocks: Rect[] = [plan.house, ...(plan.wing ? [plan.wing] : [])].filter((r) => r.w > 1 && r.h > 1);
-  const cornersZ = blocks.flatMap((r) => [ground(r.x, r.y), ground(r.x + r.w, r.y), ground(r.x + r.w, r.y + r.h), ground(r.x, r.y + r.h)]);
-  const hi = cornersZ.length ? Math.max(...cornersZ) : 0, lo = cornersZ.length ? Math.min(...cornersZ) : 0;
-  const floorZ = picks.basement ? Math.max(hi + 0.5, lo + 9) : hi + 0.5;
   const top = floorZ + picks.levels * STOREY;
   const roof = effectiveRoof(picks);
 
+  const wingAt = plan.wing ? (plan.wing.x >= plan.house.x + plan.house.w - 0.5 ? "right" : plan.wing.x + plan.wing.w <= plan.house.x + 0.5 ? "left" : "rear") : null;
   for (const r of blocks) {
     const walls = boxFaces(r, ground, top, "#efe9dd");
-    for (const w of walls) {
+    const isMain = r === plan.house;
+    // A flat panel on wall i (0 front, 1 right, 2 rear, 3 left), from t0 to t1
+    // along the wall and z0 to z1 up it, pushed a hair off the surface.
+    const panel = (i: number, t0: number, t1: number, z0: number, z1: number, fill: string, stroke: string, strokeW = 1.6) => {
+      const off = 0.08;
+      const at = (t: number, z: number): V3 =>
+        i === 0 ? [t, r.y - off, z] : i === 2 ? [t, r.y + r.h + off, z] : i === 1 ? [r.x + r.w + off, t, z] : [r.x - off, t, z];
+      walls[i].decals!.push({ pts: [at(t0, z0), at(t1, z0), at(t1, z1), at(t0, z1)], fill, stroke, strokeW, closed: true });
+    };
+    const groundOn = (i: number, t: number) => (i === 0 ? ground(t, r.y) : i === 2 ? ground(t, r.y + r.h) : i === 1 ? ground(r.x + r.w, t) : ground(r.x, t));
+    walls.forEach((w) => {
       const [a, b] = w.pts;
-      const lines: number[] = [];
-      for (let k = 1; k < picks.levels; k++) lines.push(floorZ + k * STOREY);
-      if (floorZ - Math.min(a[2], b[2]) > 3) lines.push(floorZ); // exposed lower level
-      for (const z of lines) w.decals!.push({ pts: [[a[0], a[1], z], [b[0], b[1], z]], stroke: "#6b6a66", strokeW: 1.6 });
-    }
-    // Street face (y = r.y): garage doors and the front door, pushed a hair off the wall.
-    const front = walls[0];
-    const off = r.y - 0.08;
-    if (r === plan.house) {
+      // The base below the main floor, darker, so a slope shows as a wedge that
+      // is taller at the downhill end.
+      w.decals!.push({ pts: [a, b, [b[0], b[1], floorZ], [a[0], a[1], floorZ]], fill: shade(w.fill ?? "#efe9dd", 0.8), stroke: "#6b6a66", strokeW: 1.2, closed: true });
+      for (let k = 1; k < picks.levels; k++) {
+        const z = floorZ + k * STOREY;
+        w.decals!.push({ pts: [[a[0], a[1], z], [b[0], b[1], z]], stroke: "#6b6a66", strokeW: 1.6 });
+      }
+    });
+
+    // Street face: garage doors at driveway level, and the front door.
+    if (isMain) {
       const gar = plan.garage;
+      const off = r.y - 0.08;
       if (gar && picks.garageBays > 0 && picks.garageDoors === "front" && Math.abs(gar.y - r.y) < 0.5) {
         const bays = picks.garageBays;
         const gap = 1.6;
         const dw = (gar.w - gap * (bays + 1)) / bays;
+        const gz = grades.garageZ ?? floorZ;
         for (let i = 0; i < bays; i++) {
           const x0 = gar.x + gap + i * (dw + gap);
           // Bright blue with panel joints, so they can't be read as wall or window.
-          front.decals!.push({ pts: [[x0, off, floorZ], [x0 + dw, off, floorZ], [x0 + dw, off, floorZ + 8], [x0, off, floorZ + 8]], fill: GARAGE_DOOR, stroke: "#0f3a57", strokeW: 2.2, closed: true });
-          for (const z of [2, 4, 6]) front.decals!.push({ pts: [[x0, off - 0.02, floorZ + z], [x0 + dw, off - 0.02, floorZ + z]], stroke: "#0f3a57", strokeW: 1.4 });
+          panel(0, x0, x0 + dw, gz, gz + 8, GARAGE_DOOR, "#0f3a57", 2.2);
+          for (const z of [2, 4, 6]) walls[0].decals!.push({ pts: [[x0, off - 0.02, gz + z], [x0 + dw, off - 0.02, gz + z]], stroke: "#0f3a57", strokeW: 1.4 });
         }
       }
       const ex = plan.entry.x;
-      front.decals!.push({ pts: [[ex - 2, off, floorZ], [ex + 2, off, floorZ], [ex + 2, off, floorZ + 8], [ex - 2, off, floorZ + 8]], fill: "#9b5a2a", stroke: "#4a2a12", strokeW: 1.4, closed: true });
+      panel(0, ex - 2, ex + 2, floorZ, floorZ + 8, "#9b5a2a", "#4a2a12", 1.4);
     }
-    // Garden face (y = r.y + r.h) of the main block: big sliding glass doors
-    // onto a terrace, so the back reads as the back and not as a blank wall.
-    if (r === plan.house) {
-      const rear = walls[2];
-      const yb = r.y + r.h + 0.08;
+
+    // Garden face of the main block. On a lot that falls away, the lower level
+    // opens onto the terrace and the main floor above it has windows; otherwise
+    // the main floor's sliding doors open onto the terrace.
+    if (isMain && wingAt !== "rear") {
       const span = r.w * 0.62, x0 = r.x + (r.w - span) / 2;
       const n = Math.max(2, Math.min(4, Math.round(span / 12)));
       const gap = 1.2, pw = (span - gap * (n - 1)) / n;
+      const walkOut = grades.daylight === "rear";
       for (let i = 0; i < n; i++) {
-        const a = x0 + i * (pw + gap);
-        rear.decals!.push({ pts: [[a + pw, yb, floorZ], [a, yb, floorZ], [a, yb, floorZ + 8.5], [a + pw, yb, floorZ + 8.5]], fill: GARDEN_GLASS, stroke: "#2c6f80", strokeW: 2, closed: true });
+        const t0 = x0 + i * (pw + gap), t1 = t0 + pw;
+        if (walkOut) {
+          const z0 = Math.max(groundOn(2, t0), groundOn(2, t1)) + 0.3;
+          panel(2, t0, t1, z0, floorZ - 1.2, GARDEN_GLASS, "#2c6f80", 2);
+          panel(2, t0, t1, floorZ + 2.5, floorZ + 8.5, MODEL_WINDOW, "#2b3640");
+        } else {
+          panel(2, t0, t1, floorZ, floorZ + 8.5, GARDEN_GLASS, "#2c6f80", 2);
+        }
+        for (let k = 1; k < picks.levels; k++) panel(2, t0 + pw * 0.15, t1 - pw * 0.15, floorZ + k * STOREY + 3, floorZ + k * STOREY + 8, MODEL_WINDOW, "#2b3640");
+      }
+    }
+
+    // Side walls (and the wing's back wall): plain windows on every level, so
+    // a blank wall is never mistaken for the place to put a garage door.
+    const sides: number[] = isMain ? [1, 3].filter((i) => !(i === 1 && wingAt === "right") && !(i === 3 && wingAt === "left")) : wingAt === "right" ? [1, 2] : wingAt === "left" ? [3, 2] : [1, 3];
+    for (const i of sides) {
+      const t0 = i === 2 ? r.x : r.y, len = i === 2 ? r.w : r.h;
+      const ww = Math.min(7, len * 0.22);
+      for (const f of len >= 26 ? [0.28, 0.72] : [0.5]) {
+        const c = t0 + len * f;
+        for (let k = 0; k < picks.levels; k++) panel(i, c - ww / 2, c + ww / 2, floorZ + k * STOREY + 3, floorZ + k * STOREY + 8, MODEL_WINDOW, "#2b3640");
+        if (picks.basement && floorZ - groundOn(i, c) >= DAYLIGHT_FT + 0.5) panel(i, c - ww / 2, c + ww / 2, floorZ - 6.5, floorZ - 1.5, MODEL_WINDOW, "#2b3640");
       }
     }
     faces.push(...walls, ...roofFaces(r, top, roof, "#6f747b"));

@@ -56,6 +56,21 @@ against GPT-Image-2.6.
 13. **Omit `input_fidelity`** on edits for GPT-Image-2.6. Sizes are multiples
     of 16.
 
+14. **Levels come from one place.** `siteGrades()` in `massing.ts` works out the
+    main-floor level, the garage floor, how much base wall shows at each end
+    and where a lower level opens to daylight. The model draws from it and the
+    brief quotes it, so the words can never describe a different building.
+15. **Describe a slope by what it does to the building.** "8 ft higher on the
+    right" got a flat lawn. "5 ft of base wall at the left end tapering to
+    nothing at the right; garage floor 3 ft below the front door" is something
+    the model can draw. Never add "keep the slope modest": it flattens the site.
+16. **Say how many levels each face shows.** "Two storeys" is true of the
+    street face and false of the garden face of a walk-out house.
+17. **In an angled view, name the walls by left and right** and say what is on
+    each, including what is not ("the end wall has windows and nothing else").
+18. **No blank walls on the model.** A blank wall is where the image model puts
+    whatever it thinks is missing, usually a garage door.
+
 ## When a picture is wrong
 
 Fix in this order: the plan (`site-plan.ts`), the block model (`massing.ts`),
@@ -70,6 +85,9 @@ then the brief. A prompt cannot rescue a model that shows the wrong thing.
 | Garage doors vanished when the style changed | Grey door panels read as wall or glass; style text described an all-glass front | Blue panelled doors, exact count, "required whatever the style" |
 | Rear garden view came out as the front | The front render was the look reference and got copied | Front photo demoted to material sample; rear model has its own glass doors and terrace |
 | Garage in the middle of the house | With a side wing, the garage sat at the wing end of the main block | Plan puts the garage at the end away from the wing; brief reads the street face in order |
+| Rear view of a walk-out house showed two storeys on flat lawn | Model put the glass doors on the main floor and left the lower level blank; brief said "two storeys" | Walk-out doors on the lowest level in the model; brief counts the levels on that face |
+| Side-street view put the garage doors on the wrong wall | End wall was blank on the model; brief gave no left or right; front photo was the look reference | Windows on the end wall; brief names each wall by left/right |
+| Sloping lots rendered flat | Slope given only as a number, followed by "keep it modest"; garage doors drawn up on the base wall | Darker base band on the model, garage at driveway level, slope written as visible consequences |
 | Every house in a style looked the same | One fixed material description per style | Seeded look per property, plus Shuffle look |
 
 ## Not yet tried

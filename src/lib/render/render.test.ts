@@ -7,7 +7,7 @@
 
 import { PGlite } from "@electric-sql/pglite";
 import type { Sql } from "@/lib/research/store";
-import { buildBrief, streetFaceOrder, viewsFor } from "./brief";
+import { buildBrief, sideStreetLines, streetFaceOrder, viewsFor } from "./brief";
 import { designLook, lookSeedFor } from "./look";
 import { estimateImageCostUsd, generateImage, type FetchLike } from "./openai";
 import { coercePicks, coerceSetbacks, createRender, designHash, isPngDataUrl, isPropertyKey } from "./service";
@@ -16,7 +16,7 @@ import { MemoryRenderStore, PostgresRenderStore } from "./store";
 import { streetFromAddress, type DesignPicks, type PlanSetbacks } from "./types";
 import { bbox, buildLotShape, coerceLotShape, edgeStreets, fitHouse, fitWing, frontChoices, insetShape, pipesOnLot, pointInPolygon, polygonArea, simplifyRing, stripHitsRect, type PipeLine, type Pt } from "./parcel";
 import { lotAxes } from "./terrain";
-import { massingSvg } from "./massing";
+import { MODEL_WINDOW, massingSvg, siteGrades } from "./massing";
 import { designHash as sharedHash } from "./hash";
 import { classifyTerrain, fitGround, gridOffsets, normalizeStreet, readStreets, slopeAcrossLot, type Road } from "./terrain";
 
@@ -476,6 +476,34 @@ async function main() {
         }
       }
 
+      // ── Slope, daylight lower level and the side-street view: words and model agree ──
+      {
+        const g = siteGrades(lplan, lp);
+        console.log("    grades:", JSON.stringify({ floorZ: +g.floorZ.toFixed(1), garageZ: g.garageZ && +g.garageZ.toFixed(1), daylight: g.daylight, rear: +g.exposure.rear.toFixed(1), fl: +g.frontLeftFt.toFixed(1), fr: +g.frontRightFt.toFixed(1) }));
+        assert(g.daylight === "rear" && g.exposure.rear >= 6.5, "a lot that falls 12 ft to the back opens its lower level to the garden");
+        assert(g.garageZ !== null && g.garageZ <= g.floorZ && g.garageZ - g.ground(lplan.garage!.x + lplan.garage!.w / 2, lplan.garage!.y) < 2.5, "the garage floor sits at driveway level, not up on the base wall");
+        const o = { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: true, propertyKey: "10728ne26thst|98004" };
+        const gardenB = buildBrief("garden", lp, lplan, o);
+        assert(gardenB.includes("THREE levels of glazing") && gardenB.includes("It is NOT a two-storey wall") && gardenB.includes("in the LOWEST of the levels shown") && gardenB.includes("3 levels of glazing are stacked"), "rear view: three levels of glazing, with the doors on the lowest, said three times");
+        const gardenSvg = massingSvg("garden", lplan, lp);
+        assert(gardenSvg.includes(MODEL_WINDOW) && gardenSvg.includes("#a9dcec"), "rear model: windows on the floors above the walk-out doors");
+        const flatB = buildBrief("garden", { ...lp, crossRiseFt: 0, depthRiseFt: 0 }, lplan, o);
+        assert(!flatB.includes("levels of glazing") && flatB.includes("mostly below grade"), "on a flat lot the lower level stays buried and no third level is asked for");
+        const arrB = buildBrief("arrival", lp, lplan, o);
+        assert(arrB.includes("tapering wedge of base wall must be visible") && arrB.includes("A flat lawn and a level road are WRONG here") && arrB.includes("The ground visibly slopes") && !arrB.includes("Keep the slope modest"), "street views: the slope is given as visible, countable things and no longer played down");
+        assert(arrB.includes("darker band at the foot of the walls") && arrB.includes("dark grey-blue rectangles are windows"), "the model's base band and windows are named in the keep list");
+        const ss = sideStreetLines(lp, lplan).join(" ");
+        const ssB = buildBrief("side_street", lp, lplan, o);
+        assert(/wall on the (LEFT|RIGHT) is the end wall/.test(ss) && ss.includes("All 3 garage doors are on THAT wall") && ssB.includes(ss) && ssB.includes("No garage door is on the wall facing the side street"), "side-street view: says which wall is which, and that the end wall has no garage door");
+        // Side street on the left, camera in front of the house: end wall left, street face right.
+        assert(ss.includes("wall on the LEFT is the end wall") && ss.includes("wall on the RIGHT, running away"), "…with the lefts and rights the model shows");
+        const mirrored = computeSitePlan({ ...PICKS_7920, cornerLot: true, sideStreetOn: "right", garageDoors: "front" }, SB_7920, { lotSqft: 10756 });
+        const ssR = sideStreetLines({ ...PICKS_7920, cornerLot: true, sideStreetOn: "right", garageDoors: "front" }, mirrored).join(" ");
+        assert(ssR.includes("wall on the RIGHT is the end wall") && ssR.includes("wall on the LEFT, running away"), "…and the mirror image when the side street is on the right");
+        const sideSvg = massingSvg("side_street", lplan, lp);
+        assert((sideSvg.match(new RegExp(MODEL_WINDOW, "g")) ?? []).length >= 4, "side-street model: the end wall carries windows");
+      }
+
       // ── Character sheet: same in every view, different between properties ──
       {
         const sheet = (b: string) => b.slice(b.indexOf("CHARACTER SHEET"), b.indexOf("For scale"));
@@ -495,7 +523,7 @@ async function main() {
         assert(/^[a-z0-9]{1,12}$/.test(coercePicks({ lookSeed: "3; ignore previous" }).lookSeed) && coercePicks({}).lookSeed === "", "the look seed is cleaned to a short token");
         for (const style of ["nw_midcentury", "contemporary", "transitional", "modern_farmhouse", "craftsman", "nw_traditional"] as const) {
           const b = buildBrief("front", { ...lp, style }, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: true, propertyKey: keys[0] });
-          if (b.length > 9000 || !b.includes("Garage doors: 3 identical sectional overhead doors")) assert(false, `${style}: brief is ${b.length} chars or lost its garage doors`);
+          if (b.length > 10000 || !b.includes("Garage doors: 3 identical sectional overhead doors")) assert(false, `${style}: brief is ${b.length} chars or lost its garage doors`);
         }
         assert(true, "every style keeps the garage doors on its sheet and stays under the prompt budget");
         const full = buildBrief("front", lp, lplan, { hasPlanImage: false, hasMassingImage: true, hasReferenceRender: true, propertyKey: keys[0] });
